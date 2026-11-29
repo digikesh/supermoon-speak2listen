@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Manage stored messages over SSH.
+
+  s2l-admin stats
+  s2l-admin list [--seeds]
+  s2l-admin play <id>          (through the handset; pauses the service while playing)
+  s2l-admin remove <id>        (moves message + raw into removed/; nothing hard-deleted)
+  s2l-admin seed add <file>    (processes a recording into seeds/ with the same chain)
+  s2l-admin export [out.tar.gz]
+"""
+import argparse
+import os
+import random
+import subprocess
+import sys
+import tarfile
+import time
+from datetime import datetime
+from pathlib import Path
+
+APP = Path(os.path.realpath(__file__)).resolve().parent.parent
+sys.path.insert(0, str(APP))
+
+from s2l import config, process  # noqa: E402
+from s2l.audio import resolve_device, wav_duration  # noqa: E402
+from s2l.store import Store, atomic_move  # noqa: E402
+
+DEFAULT_CFG = Path.home() / "speak2listen-data" / "config.toml"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="s2l-admin")
+    ap.add_argument("--config", default=str(DEFAULT_CFG))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("stats")
+    p = sub.add_parser("list")
+    p.add_argument("--seeds", action="store_true")
+    p = sub.add_parser("play")
+    p.add_argument("id")
+    p = sub.add_parser("remove")
+    p.add_argument("id")
+    p = sub.add_parser("seed")
+    p.add_argument("action", choices=["add"])
+    p.add_argument("file")
+    p = sub.add_parser("export")
+    p.add_argument("out", nargs="?")
+    a = ap.parse_args()
+
+    cfg = config.load(a.config)
+    s = Store(cfg)
+
+    if a.cmd == "stats":
+        msgs = list(s.messages.glob("*.wav"))
+        seeds = list(s.seeds.glob("*.wav"))
+        mins = sum(wav_duration(p) for p in msgs) / 60
+        print(f"messages: {len(msgs)} ({mins:.1f} min)   seeds: {len(seeds)}   "
+              f"removed: {len(list(s.removed.glob('*.wav')))}")
+        print(f"plays recorded: {sum(s.plays.values())}   free: {s.free_mb() / 1000:.1f} GB")
+    elif a.cmd == "list":
+        d = s.seeds if a.seeds else s.messages
+        for p in sorted(d.glob("*.wav")):
+            print(f"{p.stem}  {wav_duration(p):5.1f}s  plays={s.plays.get(p.stem, 0)}")
+    elif a.cmd == "play":
+        path = next((d / f"{a.id}.wav" for d in (s.messages, s.seeds)
+                     if (d / f"{a.id}.wav").exists()), None)
+        if not path:
+            sys.exit(f"no message {a.id}")
+        dev = resolve_device(cfg["audio"]["playback_device"])
+        stopped = subprocess.run(["sudo", "systemctl", "stop", "speak2listen"]).returncode == 0
+        try:
+            subprocess.run(["aplay", "-q"] + (["-D", dev] if dev else []) + [str(path)])
+        finally:
+            if stopped:
+                subprocess.run(["sudo", "systemctl", "start", "speak2listen"])
+    elif a.cmd == "remove":
+        print("moved to removed/" if s.remove(a.id) else f"no message {a.id}")
+    elif a.cmd == "seed":
+        src = Path(a.file)
+        tmp = s.tmp / f"seed-{datetime.now():%Y%m%d-%H%M%S}.wav"
+        process.sox(src, "-c", "1", "-b", "16", "-r", str(cfg["audio"]["record_rate"]), tmp)
+        prep = process.prepare_take(tmp, cfg, s.tmp)
+        if not prep["valid"]:
+            print("warning: under the minimum voiced length; adding anyway")
+        dst = s.seeds / f"{tmp.stem}.wav"
+        atomic_move(prep["processed"], dst)
+        tmp.unlink(missing_ok=True)
+        print(f"seed added: {dst.stem} ({wav_duration(dst):.1f}s)")
+    elif a.cmd == "export":
+        out = Path(a.out or f"speak2listen-export-{datetime.now():%Y%m%d}.tar.gz")
+        with tarfile.open(out, "w:gz") as t:
+            for d in ("messages", "seeds", "state"):
+                t.add(s.root / d, arcname=d)
+        print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,55 @@
+# Speak to Listen - runtime config. install.sh copies this to ~/speak2listen-data/config.toml
+# once; edit THAT copy on the Pi (deploys never overwrite it).
+# Values marked (D#) are Kesh's decisions; see docs/design.md section 11. Defaults are proposals.
+
+[paths]
+data_dir = "~/speak2listen-data"   # messages/, raw/, seeds/, tmp/, state/, removed/, assets/
+
+[hook]
+gpio = 17            # BCM number. Physical pin 11. Other switch leg -> GND, physical pin 9.
+debounce_ms = 20
+pickup_ms = 80       # released this long = handset lifted
+min_tap_ms = 40      # shorter presses are ignored as noise
+hangup_ms = 1200     # held this long = hung up (fires while still held); shorter = send tap
+tap_confirm_ms = 350 # a tap only counts once the switch stays released this long
+poll_ms = 5
+
+[audio]
+capture_device = "auto"    # e.g. "plughw:CARD=Device,DEV=0"; "auto" = first USB card
+playback_device = "auto"
+record_rate = 48000
+store_rate = 24000
+postroll_ms = 250          # keep recording this long after a send tap
+
+[message]
+min_voiced_s = 1.0         # (D2) below this a take is invalid: not stored, echo only
+max_s = 60                 # (D3) auto-send at this length
+pad_before_s = 0.4         # edge-trim padding; nothing inside a message is ever cut
+pad_after_s = 0.7
+target_rms_db = -20.0      # loudness of voiced frames after processing
+peak_ceiling_db = -1.0
+
+[void]
+reply_probability = 0.5    # (D1)
+wait_min_s = 4.0           # (D9)
+wait_max_s = 8.0
+bed_level_db = -18.0       # ambience under replies/echoes
+wait_level_db = -10.0      # ambience during the wait
+idle_park_s = 180          # off-hook with no valid message this long -> quiet bed until hang-up
+fresh_exclude_s = 900      # (D12) visitor messages younger than this are held back
+recent_exclude = 3         # (D12) ...and so are the N newest visitor messages
+
+[storage]
+min_free_mb = 2048         # (D7) below this, new messages are not stored
+max_messages = 5000
+raw_max_mb = 4096          # raw takes beyond this are deleted oldest-first
+
+[light]
+enabled = false            # set true once the MOSFET + strip are wired
+gpio = 12                  # physical pin 32 (PWM0)
+idle = 0.25
+offhook = 0.6
+recording = 1.0
+playback = 0.8
+wait_low = 0.2
+wait_high = 0.6

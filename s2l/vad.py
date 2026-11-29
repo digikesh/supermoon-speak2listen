@@ -1,0 +1,102 @@
+"""Voice activity analysis (stdlib only).
+
+Deliberately NOT peak-relative (that is what cut voices off in the AHG build):
+threshold = clamp(noise_floor + 12 dB, -55, -48) dBFS. The ceiling of -48 means a take
+that is all speech can never push the threshold above quiet speech. The noise floor
+is the lower of the 10th-percentile frame and the lead-in frames (the moments right
+after the "speak now" tone, before people start talking).
+Used only for validity and edge-trim times; nothing inside a message is ever removed.
+"""
+import array
+import math
+import sys
+import wave
+
+FRAME_S = 0.02
+MIN_RUN = 3          # frames (60 ms) to open a voiced region
+HANGOVER = 15        # frames (300 ms) a region stays open after the last voiced frame
+REL_DB = 12.0
+THR_MIN, THR_MAX = -55.0, -48.0
+LEAD_FRAMES = 12     # 240 ms lead-in used for the noise floor
+
+
+def _db(rms):
+    return 20 * math.log10(rms / 32768.0) if rms > 0 else -120.0
+
+
+def read_mono16(path):
+    with wave.open(str(path), "rb") as w:
+        rate, ch, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        raise ValueError(f"expected 16-bit WAV, got {width * 8}-bit")
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - len(raw) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if ch > 1:
+        samples = array.array("h", samples[::ch])
+    return samples, rate
+
+
+def frame_db(samples, rate):
+    n = max(1, int(rate * FRAME_S))
+    out = []
+    for i in range(0, len(samples) - n + 1, n):
+        chunk = samples[i:i + n]
+        out.append(_db(math.sqrt(sum(s * s for s in chunk) / n)))
+    return out
+
+
+def analyze(path, start_s=0.0, end_s=None):
+    """Analyse [start_s, end_s) of the file. Times in the result are file times."""
+    samples, rate = read_mono16(path)
+    duration = len(samples) / rate if rate else 0.0
+    a = max(0, int(start_s * rate))
+    b = len(samples) if end_s is None else min(len(samples), int(end_s * rate))
+    win = samples[a:b] if b > a else array.array("h")
+    off = a / rate if rate else 0.0
+    dbs = frame_db(win, rate)
+    peak = max((abs(s) for s in win), default=0)
+    if not dbs:
+        return {"duration": duration, "voiced_s": 0.0, "first": None, "last": None,
+                "floor_db": -120.0, "threshold_db": THR_MIN, "voiced_rms_db": -120.0,
+                "peak_db": _db(peak)}
+    floor = sorted(dbs)[len(dbs) // 10]
+    lead = sorted(dbs[:LEAD_FRAMES])
+    if len(lead) >= 3:
+        floor = min(floor, lead[len(lead) // 2])
+    thr = min(max(floor + REL_DB, THR_MIN), THR_MAX)
+    voiced = [d >= thr for d in dbs]
+
+    regions, i = [], 0
+    while i < len(voiced):
+        if voiced[i]:
+            j = i
+            while j < len(voiced) and voiced[j]:
+                j += 1
+            if j - i >= MIN_RUN:
+                if regions and i - regions[-1][1] <= HANGOVER:
+                    regions[-1][1] = j
+                else:
+                    regions.append([i, j])
+            i = j
+        else:
+            i += 1
+
+    vframes = [k for a, b in regions for k in range(a, b) if voiced[k]]
+    if vframes:
+        power = sum(10 ** (dbs[k] / 10) for k in vframes) / len(vframes)
+        vrms = 10 * math.log10(power)
+    else:
+        vrms = -120.0
+    return {
+        "duration": duration,
+        "voiced_s": len(vframes) * FRAME_S,
+        "first": off + regions[0][0] * FRAME_S if regions else None,
+        "last": off + regions[-1][1] * FRAME_S if regions else None,
+        "floor_db": floor,
+        "threshold_db": thr,
+        "voiced_rms_db": vrms,
+        "peak_db": _db(peak),
+    }

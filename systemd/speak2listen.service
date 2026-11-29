@@ -1,0 +1,26 @@
+[Unit]
+Description=Speak to Listen phone booth (supermoon 2026)
+After=sound.target alsa-restore.service
+Wants=alsa-restore.service
+# never give up restarting
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ctxt
+SupplementaryGroups=gpio audio
+# lgpio writes notify files into the working directory; must be writable by ctxt
+WorkingDirectory=/home/ctxt/speak2listen-data
+Environment=PYTHONPATH=/home/ctxt/speak2listen
+Environment=PYTHONUNBUFFERED=1
+Environment=LG_WD=/home/ctxt/speak2listen-data
+ExecStart=/usr/bin/python3 -m s2l --config /home/ctxt/speak2listen-data/config.toml
+# /run/speak2listen/started marks "already ran since boot" -> a restart resumes the call
+RuntimeDirectory=speak2listen
+RuntimeDirectoryPreserve=yes
+Restart=always
+RestartSec=2
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
