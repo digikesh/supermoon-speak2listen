@@ -21,6 +21,7 @@ This repo is the Raspberry Pi 4B software, plus the wiring and audio guide.
 journalctl -u speak2listen -f      # live log
 s2l-levels                         # set mic/speaker levels (USB adapter plugged in)
 s2l-levels test                    # record 5 s, check level, hear the processed result
+s2l-levels calibrate               # 6 s of room silence -> noise profile (redo on site)
 s2l-admin stats                    # messages, seeds, plays, free space
 s2l-admin seed add mymessage.wav   # add a seed message
 s2l-admin remove <id>              # take a message out of the pool (kept in removed/)
@@ -47,6 +48,7 @@ python3 -m s2l --mock --mic-file some_take.wav        # u = pick up, t = tap, h 
 |---|---|
 | `s2l/` | Runtime: hook classifier, audio I/O, voice detection, sox processing, storage, call engine |
 | `tests/` | Unit and end-to-end tests (mock audio, real sox) |
+| `prompts/` | Kesh's recorded voice prompts (intro, outro, hold hint), built into the booth's assets at startup |
 | `scripts/` | `install.sh`, `deploy.ps1`, `s2l-admin`, `s2l-levels.sh` |
 | `systemd/` | Service unit |
 | `config.toml` | Defaults. The live copy is `~/speak2listen-data/config.toml` on the Pi. |

@@ -23,7 +23,7 @@ sys.path.insert(0, str(APP))
 
 from s2l import config, process  # noqa: E402
 from s2l.audio import resolve_device, wav_duration  # noqa: E402
-from s2l.store import Store, atomic_move  # noqa: E402
+from s2l.store import Store, atomic_move, audio_files  # noqa: E402
 
 DEFAULT_CFG = Path.home() / "speak2listen-data" / "config.toml"
 
@@ -50,7 +50,7 @@ def main():
     s = Store(cfg)
 
     if a.cmd == "stats":
-        msgs = list(s.messages.glob("*.wav"))
+        msgs = audio_files(s.messages)
         seeds = list(s.seeds.glob("*.wav"))
         mins = sum(wav_duration(p) for p in msgs) / 60
         print(f"messages: {len(msgs)} ({mins:.1f} min)   seeds: {len(seeds)}   "
@@ -58,17 +58,21 @@ def main():
         print(f"plays recorded: {sum(s.plays.values())}   free: {s.free_mb() / 1000:.1f} GB")
     elif a.cmd == "list":
         d = s.seeds if a.seeds else s.messages
-        for p in sorted(d.glob("*.wav")):
+        for p in sorted(audio_files(d)):
             print(f"{p.stem}  {wav_duration(p):5.1f}s  plays={s.plays.get(p.stem, 0)}")
     elif a.cmd == "play":
-        path = next((d / f"{a.id}.wav" for d in (s.messages, s.seeds)
-                     if (d / f"{a.id}.wav").exists()), None)
+        path = next((p for d in (s.messages, s.seeds) for p in audio_files(d)
+                     if p.stem == a.id), None)
         if not path:
             sys.exit(f"no message {a.id}")
         dev = resolve_device(cfg["audio"]["playback_device"])
         stopped = subprocess.run(["sudo", "systemctl", "stop", "speak2listen"]).returncode == 0
         try:
-            subprocess.run(["aplay", "-q"] + (["-D", dev] if dev else []) + [str(path)])
+            dec = subprocess.Popen(["sox", "-V1", str(path), "-t", "wav", "-"],
+                                   stdout=subprocess.PIPE)   # .ogg / .opus -> aplay
+            subprocess.run(["aplay", "-q"] + (["-D", dev] if dev else []) + ["-"],
+                           stdin=dec.stdout)
+            dec.wait()
         finally:
             if stopped:
                 subprocess.run(["sudo", "systemctl", "start", "speak2listen"])

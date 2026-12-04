@@ -2,11 +2,35 @@
 # Set and check handset levels on the USB audio adapter.
 #   s2l-levels          open alsamixer on the USB card, then save levels (persist across reboot)
 #   s2l-levels test     record 5 s, show voice levels, play the processed result back
+#   s2l-levels calibrate  record 6 s of ROOM SILENCE (nobody talking, handset where it lives)
+#                         -> noise profile for the light noise reduction. Redo on site.
 set -euo pipefail
 APP="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 CARD="$(awk '$3=="USB-Audio"{gsub(/[\[\]]/,"",$2); print $2; exit}' /proc/asound/cards 2>/dev/null || true)"
 [ -n "$CARD" ] || { echo "no USB audio card found (is the adapter plugged in?)"; exit 1; }
 DEV="plughw:CARD=$CARD,DEV=0"
+
+if [ "${1:-}" = "calibrate" ]; then
+    sudo systemctl stop speak2listen 2>/dev/null || true
+    trap 'sudo systemctl start speak2listen 2>/dev/null || true' EXIT
+    T="$(mktemp -d)"
+    echo "Keep the room as it will be during the show, and keep QUIET for 6 s..."
+    sleep 1
+    arecord -q -D "$DEV" -f S16_LE -c 1 -r 48000 -d 6 "$T/room.wav"
+    PYTHONPATH="$APP" python3 - "$T/room.wav" "${S2L_CONFIG:-$HOME/speak2listen-data/config.toml}" <<'EOF'
+import sys
+from s2l import config, vad, process
+cfg = config.load(sys.argv[2])
+a = vad.analyze(sys.argv[1], start_s=0.3)
+print(f"room tone: floor {a['floor_db']:.0f} dBFS, loudest {a['peak_db']:.0f} dBFS")
+if a["peak_db"] - a["floor_db"] > 24:  # a voice or a bang, not steady room tone
+    print("  -> something loud was in there (talking?). Profile NOT saved: run again in silence.")
+    sys.exit(1)
+print(f"saved {process.make_noise_profile(sys.argv[1], cfg)}")
+EOF
+    rm -rf "$T"
+    exit 0
+fi
 
 if [ "${1:-}" != "test" ]; then
     echo "USB card: $CARD"

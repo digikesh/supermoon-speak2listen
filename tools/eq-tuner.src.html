@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Earpiece EQ tuner</title>
+<style>
+:root{--bg:#0e0f12;--card:#17191e;--line:#262a31;--fg:#e8e6e1;--mute:#8a8f98;--acc:#d9b45a;--band:#20242c;--curve:#7fc4a6;--off:#e5484d}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin:0 0 4px;font-weight:600}
+.note{color:var(--mute);margin:0 0 14px;max-width:70ch}
+.row{display:grid;grid-template-columns:300px 1fr;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.k{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px}
+.clips{display:flex;flex-direction:column;gap:6px}
+.clip{display:flex;justify-content:space-between;gap:8px;background:#1d2026;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:8px 10px;cursor:pointer;text-align:left;font:inherit}
+.clip:hover{border-color:#3a404a}.clip.on{border-color:var(--acc);background:#232019}
+.clip small{color:var(--mute)}
+.transport{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+button.b{background:#232730;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer}
+button.b:hover{border-color:#3a404a}
+button.hold{background:#2a1c1c;border-color:#5a2a2a}
+button.hold.active{background:var(--off);color:#fff}
+label.chk{display:flex;gap:6px;align-items:center;color:var(--mute)}
+canvas{width:100%;height:220px;display:block;background:#121418;border-radius:8px}
+.stages{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:12px}
+.stage h3{margin:0 0 8px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.ctl{margin:8px 0}.ctl label{display:flex;justify-content:space-between;color:var(--mute);font-size:12px}
+.ctl output{color:var(--fg);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+pre{background:#121418;border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0 0;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
+.drop{border:1px dashed #3a404a;border-radius:8px;padding:10px;color:var(--mute);text-align:center;margin-top:8px}
+.drop.over{border-color:var(--acc);color:var(--fg)}
+.warn{color:var(--acc)}
+@media (max-width:860px){.row{grid-template-columns:1fr}.stages{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:520px){.stages{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Speak to Listen · earpiece EQ tuner</h1>
+<p class="note">Tune by ear through the handset plugged into this PC. The chain matches the Pi's playback EQ (the Pi's high cut is a brick-wall FIR; here it is an 8th-order filter, 48 dB/oct, very close). <span class="warn">Start with the Windows volume around half, then raise it: the PC's output is not the Pi's adapter, so match loudness by ear.</span></p>
+<div class="row">
+ <div class="card">
+  <div class="k">Sound to tune on</div>
+  <div class="clips" id="clips"></div>
+  <div class="drop" id="drop">Drop any audio file here</div>
+  <div class="transport">
+   <button class="b" id="play">Play</button>
+   <button class="b" id="stop">Stop</button>
+   <label class="chk"><input type="checkbox" id="loop" checked> loop</label>
+  </div>
+  <div class="transport">
+   <button class="b hold" id="bypass">Hold: EQ off (or B key)</button>
+  </div>
+  <div class="ctl"><label>Output level <output id="volo"></output></label><input type="range" id="vol" min="-24" max="6" step="0.5" value="0"></div>
+ </div>
+ <div class="card">
+  <div class="k">Response (shaded: 300–3400 Hz, the voice band)</div>
+  <canvas id="cv" width="1400" height="440"></canvas>
+  <div class="k" style="margin-top:12px">Paste into config.toml [audio] (or send it to Claude)</div>
+  <pre id="toml"></pre>
+  <div class="transport"><button class="b" id="copy">Copy settings</button><button class="b" id="reset">Reset to Pi's current</button><span id="copied" class="note" style="margin:0"></span></div>
+ </div>
+</div>
+<div class="stages">
+ <div class="card stage"><h3>Low cut <label class="chk"><input type="checkbox" id="hp_on" checked> on</label></h3>
+  <div class="ctl"><label>Frequency <output id="hp_fo"></output></label><input type="range" id="hp_f" min="60" max="800" step="10"></div>
+  <div class="note" style="font-size:12px">2-pole (12 dB/oct). Below this a tiny earpiece only distorts.</div></div>
+ <div class="card stage"><h3>Body <label class="chk"><input type="checkbox" id="body_on" checked> on</label></h3>
+  <div class="ctl"><label>Frequency <output id="body_fo"></output></label><input type="range" id="body_f" min="400" max="2000" step="10"></div>
+  <div class="ctl"><label>Width (Q) <output id="body_qo"></output></label><input type="range" id="body_q" min="0.3" max="4" step="0.1"></div>
+  <div class="ctl"><label>Gain <output id="body_go"></output></label><input type="range" id="body_g" min="-6" max="9" step="0.5"></div></div>
+ <div class="card stage"><h3>Harsh dip <label class="chk"><input type="checkbox" id="dip_on" checked> on</label></h3>
+  <div class="ctl"><label>Frequency <output id="dip_fo"></output></label><input type="range" id="dip_f" min="1200" max="4500" step="25"></div>
+  <div class="ctl"><label>Width (Q) <output id="dip_qo"></output></label><input type="range" id="dip_q" min="0.3" max="6" step="0.1"></div>
+  <div class="ctl"><label>Depth <output id="dip_go"></output></label><input type="range" id="dip_g" min="-18" max="3" step="0.5"></div></div>
+ <div class="card stage"><h3>High cut <label class="chk"><input type="checkbox" id="lp_on" checked> on</label></h3>
+  <div class="ctl"><label>Frequency <output id="lp_fo"></output></label><input type="range" id="lp_f" min="1500" max="8000" step="50"></div>
+  <div class="note" style="font-size:12px">Steep. Everything above is gone. Limiter after the chain stops clipping.</div></div>
+</div>
+</main>
+<script>
+const CLIPS = /*CLIPS*/;
+const PI = {out_highpass_hz:180,out_body_hz:1530,out_body_q:1.0,out_body_db:-3.5,out_dip_hz:1625,out_dip_q:0.3,out_dip_db:-8.0,out_lowpass_hz:0};
+const $ = id => document.getElementById(id);
+let ctx, nodes, buffers = {}, current = null, src = null;
+
+function b64ToBuf(b64){const s=atob(b64);const u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);return u.buffer}
+
+function build(){
+  ctx = new (window.AudioContext||window.webkitAudioContext)();
+  const hp = new BiquadFilterNode(ctx,{type:'highpass',Q:Math.SQRT1_2});
+  const body = new BiquadFilterNode(ctx,{type:'peaking'});
+  const dip = new BiquadFilterNode(ctx,{type:'peaking'});
+  // 8th-order Butterworth low-pass as 4 biquads
+  const lps = [0.5098,0.6013,0.9000,2.5629].map(q=>new BiquadFilterNode(ctx,{type:'lowpass',Q:q}));
+  const lim = new DynamicsCompressorNode(ctx,{threshold:-1,knee:0,ratio:20,attack:0.001,release:0.05});
+  const wet = new GainNode(ctx), dry = new GainNode(ctx,{gain:0}), out = new GainNode(ctx), input = new GainNode(ctx);
+  input.connect(hp); hp.connect(body); body.connect(dip);
+  let prev = dip; for(const l of lps){prev.connect(l); prev = l}
+  prev.connect(lim); lim.connect(wet); wet.connect(out);
+  input.connect(dry); dry.connect(out); out.connect(ctx.destination);
+  nodes = {hp,body,dip,lps,wet,dry,out,input};
+}
+
+async function ensure(){
+  if(!ctx){build(); apply()}
+  if(ctx.state==='suspended') await ctx.resume();
+}
+async function bufferFor(name){
+  if(buffers[name]) return buffers[name];
+  const c = CLIPS.find(c=>c.name===name);
+  buffers[name] = await ctx.decodeAudioData(b64ToBuf(c.b64));
+  return buffers[name];
+}
+
+function val(id){return parseFloat($(id).value)}
+function settings(){
+  return {
+    out_highpass_hz: $('hp_on').checked ? val('hp_f') : 0,
+    out_lowpass_hz: $('lp_on').checked ? val('lp_f') : 0,
+    out_dip_hz: val('dip_f'), out_dip_q: val('dip_q'), out_dip_db: $('dip_on').checked ? val('dip_g') : 0,
+    out_body_hz: val('body_f'), out_body_q: val('body_q'), out_body_db: $('body_on').checked ? val('body_g') : 0,
+  };
+}
+function apply(){
+  const s = settings();
+  for(const [id,fmt] of [['hp_f',v=>v+' Hz'],['body_f',v=>v+' Hz'],['body_q',v=>(+v).toFixed(1)],['body_g',v=>(v>0?'+':'')+v+' dB'],
+    ['dip_f',v=>v+' Hz'],['dip_q',v=>(+v).toFixed(1)],['dip_g',v=>(v>0?'+':'')+v+' dB'],['lp_f',v=>v+' Hz']]) $(id+'o').textContent = fmt($(id).value);
+  $('volo').textContent = (val('vol')>0?'+':'')+val('vol')+' dB';
+  $('toml').textContent =
+`out_highpass_hz = ${s.out_highpass_hz}
+out_lowpass_hz = ${s.out_lowpass_hz}
+out_dip_hz = ${s.out_dip_hz}
+out_dip_q = ${s.out_dip_q}
+out_dip_db = ${s.out_dip_db.toFixed(1)}
+out_body_hz = ${s.out_body_hz}
+out_body_q = ${s.out_body_q}
+out_body_db = ${s.out_body_db.toFixed(1)}`;
+  if(nodes){
+    const t = ctx.currentTime;
+    nodes.hp.frequency.setTargetAtTime(s.out_highpass_hz||10, t, 0.01);
+    nodes.body.frequency.setTargetAtTime(s.out_body_hz,t,0.01); nodes.body.Q.setTargetAtTime(s.out_body_q,t,0.01); nodes.body.gain.setTargetAtTime(s.out_body_db,t,0.01);
+    nodes.dip.frequency.setTargetAtTime(s.out_dip_hz,t,0.01); nodes.dip.Q.setTargetAtTime(s.out_dip_q,t,0.01); nodes.dip.gain.setTargetAtTime(s.out_dip_db,t,0.01);
+    for(const l of nodes.lps) l.frequency.setTargetAtTime(s.out_lowpass_hz||20000, t, 0.01);
+    nodes.out.gain.setTargetAtTime(Math.pow(10,val('vol')/20), t, 0.01);
+  }
+  draw(s);
+}
+
+function draw(s){
+  const cv=$('cv'), g=cv.getContext('2d'), W=cv.width, H=cv.height;
+  g.clearRect(0,0,W,H);
+  const fmin=50,fmax=12000,dmin=-40,dmax=12;
+  const x=f=>Math.log(f/fmin)/Math.log(fmax/fmin)*W, y=d=>(dmax-d)/(dmax-dmin)*H;
+  g.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--band'); g.fillRect(x(300),0,x(3400)-x(300),H);
+  g.strokeStyle='#262a31'; g.fillStyle='#8a8f98'; g.font='20px system-ui'; g.lineWidth=1;
+  for(const f of [100,200,500,1000,2000,5000,10000]){g.beginPath();g.moveTo(x(f),0);g.lineTo(x(f),H);g.stroke();g.fillText(f>=1000?f/1000+'k':f,x(f)+4,H-8)}
+  for(const d of [-36,-24,-12,0,6]){g.beginPath();g.moveTo(0,y(d));g.lineTo(W,y(d));g.stroke();g.fillText(d+' dB',6,y(d)-4)}
+  // response
+  const N=400, fr=new Float32Array(N); for(let i=0;i<N;i++) fr[i]=fmin*Math.pow(fmax/fmin,i/(N-1));
+  const tot=new Float32Array(N).fill(0);
+  const tmp=draw.ctx||(draw.ctx=new OfflineAudioContext(1,128,48000));
+  const add=(type,f,q,gain)=>{const n=new BiquadFilterNode(tmp,{type,frequency:f,Q:q,gain:gain||0});const m=new Float32Array(N),p=new Float32Array(N);n.getFrequencyResponse(fr,m,p);for(let i=0;i<N;i++)tot[i]+=20*Math.log10(Math.max(m[i],1e-6))};
+  if(s.out_highpass_hz) add('highpass',s.out_highpass_hz,Math.SQRT1_2);
+  if(s.out_body_db) add('peaking',s.out_body_hz,s.out_body_q,s.out_body_db);
+  if(s.out_dip_db) add('peaking',s.out_dip_hz,s.out_dip_q,s.out_dip_db);
+  if(s.out_lowpass_hz) for(const q of [0.5098,0.6013,0.9000,2.5629]) add('lowpass',s.out_lowpass_hz,q);
+  g.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--curve'); g.lineWidth=4; g.beginPath();
+  for(let i=0;i<N;i++){const yy=y(Math.max(dmin,Math.min(dmax,tot[i])));i?g.lineTo(x(fr[i]),yy):g.moveTo(x(fr[i]),yy)}
+  g.stroke();
+}
+
+function stopSrc(){ if(src){ try{src.stop()}catch(e){} src.disconnect(); src=null } }
+async function play(){
+  await ensure(); if(!current) return;
+  stopSrc();
+  src = new AudioBufferSourceNode(ctx,{buffer:await bufferFor(current),loop:$('loop').checked});
+  src.connect(nodes.input); src.start();
+}
+function setBypass(on){
+  if(!nodes) return; const t=ctx.currentTime;
+  nodes.wet.gain.setTargetAtTime(on?0:1,t,0.005); nodes.dry.gain.setTargetAtTime(on?1:0,t,0.005);
+  $('bypass').classList.toggle('active',on);
+}
+function setFromPi(){
+  const p=PI; $('hp_f').value=p.out_highpass_hz; $('lp_f').value=p.out_lowpass_hz;
+  $('dip_f').value=p.out_dip_hz; $('dip_q').value=p.out_dip_q; $('dip_g').value=p.out_dip_db;
+  $('body_f').value=p.out_body_hz; $('body_q').value=p.out_body_q; $('body_g').value=p.out_body_db;
+  for(const id of ['hp_on','lp_on','dip_on','body_on']) $(id).checked=true;
+  apply();
+}
+
+// clip list
+function addClipButton(c){
+  const b=document.createElement('button'); b.className='clip'; b.dataset.name=c.name;
+  b.innerHTML=`<span>${c.label}</span><small>${c.dur}</small>`;
+  b.onclick=()=>{document.querySelectorAll('.clip').forEach(e=>e.classList.remove('on'));b.classList.add('on');current=c.name;play()};
+  $('clips').appendChild(b);
+}
+CLIPS.forEach(addClipButton);
+// pink noise
+CLIPS.push({name:'pink',label:'Pink noise (even energy)',dur:'loop'});
+addClipButton(CLIPS[CLIPS.length-1]);
+const _bf=bufferFor;
+bufferFor=async(name)=>{
+  if(name!=='pink'||buffers.pink) return buffers[name]||_bf(name);
+  const n=ctx.sampleRate*4, b=ctx.createBuffer(1,n,ctx.sampleRate), d=b.getChannelData(0);
+  let b0=0,b1=0,b2=0,b3=0,b4=0,b5=0,b6=0;
+  for(let i=0;i<n;i++){const w=Math.random()*2-1;b0=.99886*b0+w*.0555179;b1=.99332*b1+w*.0750759;b2=.969*b2+w*.153852;b3=.8665*b3+w*.3104856;b4=.55*b4+w*.5329522;b5=-.7616*b5-w*.016898;d[i]=(b0+b1+b2+b3+b4+b5+b6+w*.5362)*.05;b6=w*.115926}
+  return buffers.pink=b;
+};
+
+// drop a file
+const drop=$('drop');
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};
+drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=async e=>{e.preventDefault();drop.classList.remove('over');
+  const f=e.dataTransfer.files[0]; if(!f) return; await ensure();
+  const name='file:'+f.name; buffers[name]=await ctx.decodeAudioData(await f.arrayBuffer());
+  const c={name,label:f.name,dur:buffers[name].duration.toFixed(1)+' s'}; CLIPS.push(c); addClipButton(c);
+  document.querySelector(`.clip[data-name="${CSS.escape(name)}"]`).click();
+};
+
+document.querySelectorAll('input').forEach(i=>i.addEventListener('input',apply));
+$('loop').addEventListener('change',()=>{if(src) src.loop=$('loop').checked});
+$('play').onclick=play; $('stop').onclick=stopSrc;
+const bp=$('bypass');
+bp.addEventListener('pointerdown',()=>setBypass(true)); bp.addEventListener('pointerup',()=>setBypass(false)); bp.addEventListener('pointerleave',()=>setBypass(false));
+addEventListener('keydown',e=>{if(e.key==='b'||e.key==='B'){if(!e.repeat)setBypass(true)}});
+addEventListener('keyup',e=>{if(e.key==='b'||e.key==='B')setBypass(false)});
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('toml').textContent);$('copied').textContent='copied'}catch(e){$('copied').textContent='select the text and copy'}};
+$('reset').onclick=setFromPi;
+setFromPi();
+document.querySelector('.clip').classList.add('on'); current=CLIPS[0].name;
+</script></body></html>

@@ -48,27 +48,23 @@ def frame_db(samples, rate):
     return out
 
 
-def analyze(path, start_s=0.0, end_s=None):
-    """Analyse [start_s, end_s) of the file. Times in the result are file times."""
+def loud_level_db(path, pct=0.9):
+    """Level of the loud end of a file (90th-percentile 20 ms frame), in dBFS."""
     samples, rate = read_mono16(path)
-    duration = len(samples) / rate if rate else 0.0
-    a = max(0, int(start_s * rate))
-    b = len(samples) if end_s is None else min(len(samples), int(end_s * rate))
-    win = samples[a:b] if b > a else array.array("h")
-    off = a / rate if rate else 0.0
-    dbs = frame_db(win, rate)
-    peak = max((abs(s) for s in win), default=0)
-    if not dbs:
-        return {"duration": duration, "voiced_s": 0.0, "first": None, "last": None,
-                "floor_db": -120.0, "threshold_db": THR_MIN, "voiced_rms_db": -120.0,
-                "peak_db": _db(peak)}
+    dbs = sorted(frame_db(samples, rate))
+    return dbs[min(len(dbs) - 1, int(len(dbs) * pct))] if dbs else -120.0
+
+
+def segment(dbs, thr_min=THR_MIN):
+    """Frame dBs -> (floor_db, threshold_db, voiced flags, regions [[a, b), ...]).
+    thr_min: lowest allowed threshold. -55 for raw audio; a denoised take can go lower
+    (its floor is ~-80), which is what lets whispers through."""
     floor = sorted(dbs)[len(dbs) // 10]
     lead = sorted(dbs[:LEAD_FRAMES])
     if len(lead) >= 3:
         floor = min(floor, lead[len(lead) // 2])
-    thr = min(max(floor + REL_DB, THR_MIN), THR_MAX)
+    thr = min(max(floor + REL_DB, thr_min), THR_MAX)
     voiced = [d >= thr for d in dbs]
-
     regions, i = [], 0
     while i < len(voiced):
         if voiced[i]:
@@ -83,6 +79,24 @@ def analyze(path, start_s=0.0, end_s=None):
             i = j
         else:
             i += 1
+    return floor, thr, voiced, regions
+
+
+def analyze(path, start_s=0.0, end_s=None, thr_min=THR_MIN):
+    """Analyse [start_s, end_s) of the file. Times in the result are file times."""
+    samples, rate = read_mono16(path)
+    duration = len(samples) / rate if rate else 0.0
+    a = max(0, int(start_s * rate))
+    b = len(samples) if end_s is None else min(len(samples), int(end_s * rate))
+    win = samples[a:b] if b > a else array.array("h")
+    off = a / rate if rate else 0.0
+    dbs = frame_db(win, rate)
+    peak = max((abs(s) for s in win), default=0)
+    if not dbs:
+        return {"duration": duration, "voiced_s": 0.0, "first": None, "last": None,
+                "floor_db": -120.0, "threshold_db": thr_min, "voiced_rms_db": -120.0,
+                "peak_db": _db(peak)}
+    floor, thr, voiced, regions = segment(dbs, thr_min)
 
     vframes = [k for a, b in regions for k in range(a, b) if voiced[k]]
     if vframes:
@@ -100,3 +114,44 @@ def analyze(path, start_s=0.0, end_s=None):
         "voiced_rms_db": vrms,
         "peak_db": _db(peak),
     }
+
+
+VOICE_BAND = "300-3400"
+TALK_DB = -55.0      # voice-band frame level that counts as voice (Mic capture at 100 %)
+
+
+def voice_band_dbs(path):
+    """20 ms frame levels (dBFS) of the file, in the voice band only (300-3400 Hz)."""
+    import subprocess
+    import tempfile
+    from pathlib import Path as _P
+    with tempfile.TemporaryDirectory() as td:
+        band = _P(td) / "band.wav"
+        subprocess.run(["sox", "-V1", str(path), "-b", "16", str(band), "sinc", VOICE_BAND],
+                       check=True, capture_output=True)
+        samples, rate = read_mono16(band)
+    return frame_db(samples, rate)
+
+
+def voice_band_s(path, talk_db=TALK_DB):
+    """Seconds of the file at or above talk_db in the voice band. Near 0 for a silent
+    line; anyone speaking (or a loud room) gives far more. Used for the silence nudge."""
+    return sum(1 for x in voice_band_dbs(path) if x >= talk_db) * FRAME_S
+
+
+def is_talking(path, min_voiced_s=0.25, min_spread_db=8.0):
+    """Short capture -> is someone speaking into it?
+
+    Judged in the voice band only (300-3400 Hz): the handset's low rumble reads ~-45 dBFS
+    full-band even resting on the cradle, but in the voice band a resting handset sits at
+    ~-65 and barely moves (2-3 dB), while talking or whispering puts 0.3-1.0 s of every
+    second above -55 and swings 12-36 dB (measured on the booth handset 20261201).
+    Both must hold: enough voice-band level AND a fluctuating (syllable-like) level.
+    """
+    dbs = voice_band_dbs(path)
+    if len(dbs) < 10:
+        return False
+    voiced_s = sum(1 for x in dbs if x >= TALK_DB) * FRAME_S
+    srt = sorted(dbs)
+    spread = srt[int(len(srt) * 0.9)] - srt[int(len(srt) * 0.1)]
+    return voiced_s >= min_voiced_s and spread >= min_spread_db

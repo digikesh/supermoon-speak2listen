@@ -9,11 +9,45 @@ import logging
 import os
 import secrets
 import shutil
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger("s2l.store")
+
+# stored audio may be any of these (messages: Ogg Vorbis, raw takes: Opus, seeds: WAV)
+AUDIO_EXT = (".wav", ".ogg", ".opus", ".flac")
+
+
+def audio_files(d):
+    return [p for p in Path(d).iterdir() if p.suffix in AUDIO_EXT] if Path(d).exists() else []
+
+
+def encode(src, dst_dir, stem, fmt):
+    """Compress src into dst_dir/<stem>.<fmt> (written to a temp name, fsynced, renamed).
+    fmt: "ogg" (Vorbis via sox), "opus" (via ffmpeg), "flac" (sox) or "wav" (no
+    compression). Any encoder failure keeps the WAV, so a message is never lost.
+    Returns the final path; src is gone afterwards."""
+    src = Path(src)
+    if fmt in ("ogg", "opus", "flac"):
+        dst = Path(dst_dir) / f"{stem}.{fmt}"
+        part = src.with_name(f"{src.stem}.enc.{fmt}")
+        cmd = (["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(src), "-ac", "1",
+                "-c:a", "libopus", "-b:a", "32k", "-application", "voip", str(part)]
+               if fmt == "opus" else
+               ["sox", "-V1", str(src), "-C", "4" if fmt == "ogg" else "8", str(part)])
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+            atomic_move(part, dst)
+            src.unlink(missing_ok=True)
+            return dst
+        except (OSError, subprocess.SubprocessError) as e:
+            part.unlink(missing_ok=True)
+            log.warning("could not encode %s as %s, keeping WAV: %s", src.name, fmt, e)
+    dst = Path(dst_dir) / f"{stem}.wav"
+    atomic_move(src, dst)
+    return dst
 
 
 def _fsync_dir(d):
@@ -98,24 +132,28 @@ class Store:
         if self.free_mb() < s["min_free_mb"]:
             log.warning("disk below %d MB free: not storing new messages", s["min_free_mb"])
             return False
-        if sum(1 for _ in self.messages.glob("*.wav")) >= s["max_messages"]:
+        if len(audio_files(self.messages)) >= s["max_messages"]:
             log.warning("max_messages (%d) reached: not storing new messages", s["max_messages"])
             return False
         return True
 
     def add(self, processed, raw=None):
         """Move a processed take (and its raw) into the pool. Returns the message id."""
+        st = self.cfg["storage"]
         mid = Path(raw or processed).stem
-        atomic_move(processed, self.messages / f"{mid}.wav")
+        encode(processed, self.messages, mid, st.get("message_format", "ogg"))
         if raw and Path(raw).exists():
-            atomic_move(raw, self.raw / f"{mid}.wav")
-            self._trim_raw()
+            if st.get("keep_raw", True):
+                encode(raw, self.raw, mid, st.get("raw_format", "opus"))
+                self._trim_raw()
+            else:
+                Path(raw).unlink(missing_ok=True)
         log.info("stored message %s", mid)
         return mid
 
     def _trim_raw(self):
         limit = self.cfg["storage"]["raw_max_mb"] * 1e6
-        files = sorted(self.raw.glob("*.wav"), key=lambda p: p.stat().st_mtime)
+        files = sorted(audio_files(self.raw), key=lambda p: p.stat().st_mtime)
         total = sum(p.stat().st_size for p in files)
         while files and total > limit:
             p = files.pop(0)
@@ -126,7 +164,7 @@ class Store:
     def pool(self):
         items = []
         for d, kind in ((self.messages, "message"), (self.seeds, "seed")):
-            for p in d.glob("*.wav"):
+            for p in audio_files(d):
                 items.append({"id": p.stem, "path": p, "kind": kind,
                               "mtime": p.stat().st_mtime})
         return items
@@ -159,9 +197,10 @@ class Store:
     def remove(self, mid):
         moved = False
         for d in (self.messages, self.seeds, self.raw):
-            p = d / f"{mid}.wav"
-            if p.exists():
-                dst = self.removed / (f"{mid}.raw.wav" if d == self.raw else f"{mid}.wav")
+            for p in audio_files(d):
+                if p.stem != mid:
+                    continue
+                dst = self.removed / (f"{mid}.raw{p.suffix}" if d == self.raw else p.name)
                 os.replace(p, dst)
                 moved = True
         _fsync_dir(self.removed)

@@ -16,7 +16,10 @@ KEEP_DESKTOP=0
 
 echo "== packages"
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sox alsa-utils espeak-ng python3-gpiozero python3-lgpio >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sox ffmpeg alsa-utils espeak-ng python3-gpiozero python3-lgpio python3-numpy >/dev/null
+# the Silero speech check (s2l/speech.py). PyPI's onnxruntime, NOT Debian's
+# python3-onnxruntime: Debian's build dies with "Illegal instruction" on the Pi 4 CPU
+sudo -u "$APP_USER" pip3 install --user --break-system-packages --no-warn-script-location -q onnxruntime
 
 echo "== groups"
 usermod -aG gpio,audio "$APP_USER"
@@ -49,7 +52,7 @@ systemctl restart systemd-journald
 echo "== admin commands"
 ln -sf "$APP_DIR/scripts/s2l-admin" /usr/local/bin/s2l-admin
 ln -sf "$APP_DIR/scripts/s2l-levels.sh" /usr/local/bin/s2l-levels
-chmod +x "$APP_DIR/scripts/s2l-admin" "$APP_DIR/scripts/s2l-levels.sh"
+ln -sf "$APP_DIR/scripts/s2l-try.sh" /usr/local/bin/s2l-try
 
 echo "== service"
 sed "s#/home/ctxt#$APP_HOME#g; s#User=ctxt#User=$APP_USER#" \

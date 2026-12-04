@@ -78,6 +78,11 @@ class HookTests(unittest.TestCase):
         self.assertEqual(kinds(ev), [PICKUP])  # only after a full hang-up + lift
         self.assertGreater(ev[0][1], 4.0)
 
+    def test_offhook_at_start_starts_a_call(self):
+        clf = HookClassifier(initial_pressed=False, call_offhook=True)
+        ev = run(clf, [(0.5, False), (1.0, True), (1.2, False)])
+        self.assertEqual(kinds(ev), [PICKUP, TAP])   # a call at once, then presses count
+
     def test_resume_after_crash_restart(self):
         clf = HookClassifier(initial_pressed=False, resume_offhook=True)
         ev = run(clf, [(0.5, False), (1.0, True), (1.2, False)])

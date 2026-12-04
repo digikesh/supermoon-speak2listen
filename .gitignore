@@ -3,3 +3,5 @@ __pycache__/
 mock_out/
 speak2listen-data/
 *.tgz
+tools/clips/
+tools/eq-tuner.html

@@ -1,0 +1,793 @@
+<title>Speak to Listen Soundbook</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;1,9..144,300;1,9..144,400&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one hushed column under a sticky "handset" bar: the hook first, then a whole call, the cues, the open line, export, notes. */
+:root {
+  color-scheme: dark;
+  --night: #08090f;
+  --panel: #0f121c;
+  --panel-2: #151925;
+  --line: #222736;
+  --moon: #dcd6c6;
+  --mist: #7d8396;
+  --paddle: #e2b632;
+  --paddle-deep: #8f6d0c;
+  --wire: #8fa6b4;
+  --ember: #c9978f;
+  --display: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { background: radial-gradient(900px 520px at 78% -8%, #161a28 0%, transparent 62%), var(--night); color: var(--moon); font-family: var(--body); font-size: 15px; line-height: 1.6; min-height: 100%; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--night); }
+.wrap { max-width: 1060px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2 { font-family: var(--display); font-weight: 300; font-style: italic; text-wrap: balance; margin: 0; letter-spacing: -.005em; }
+h1 { font-size: clamp(2rem, 5.6vw, 3.2rem); line-height: 1.08; }
+h2 { font-size: 1.6rem; }
+h3 { font-size: .98rem; font-weight: 500; margin: 0; }
+p { margin: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.eyebrow { font-family: var(--mono); font-size: .7rem; letter-spacing: .12em; color: var(--mist); }
+.muted { color: var(--mist); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--wire); outline-offset: 2px; }
+
+.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: color-mix(in srgb, var(--night) 90%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+.bar .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding-block: 10px; }
+.bar .name { font-family: var(--display); font-style: italic; font-size: 1.02rem; margin-right: auto; }
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: .84rem; }
+.switch input { appearance: none; width: 36px; height: 20px; border-radius: 10px; background: var(--line); position: relative; cursor: pointer; transition: background .2s; margin: 0; flex: none; }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--moon); transition: transform .2s; }
+.switch input:checked { background: var(--paddle-deep); }
+.switch input:checked::after { transform: translateX(16px); background: var(--paddle); }
+.vol { display: inline-flex; align-items: center; gap: 8px; font-size: .84rem; }
+.vol input { width: 90px; }
+#scope { width: 120px; height: 28px; display: block; }
+.btn { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; cursor: pointer; font-size: .84rem; transition: border-color .15s; }
+.btn:hover { border-color: var(--mist); }
+.btn.primary { background: var(--moon); color: var(--night); border-color: var(--moon); font-weight: 500; }
+.btn.primary:hover { background: #fff8e6; }
+
+section { padding-block: 40px; border-top: 1px solid var(--line); }
+section.hero { border-top: 0; }
+.sec-head { display: flex; flex-direction: column; gap: 6px; margin-bottom: 22px; max-width: 64ch; }
+
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: center; padding-block: 36px 44px; }
+.hero-copy { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.hero-copy p { max-width: 50ch; color: var(--mist); }
+.padzone { display: flex; flex-direction: column; align-items: center; gap: 14px; min-width: 0; }
+.chassis { position: relative; width: min(330px, 100%); max-width: 100%; aspect-ratio: 1 / 1.05; border-radius: 22px; background: linear-gradient(165deg, #191c26, #0b0d14); border: 1px solid var(--line); display: grid; place-items: center; box-shadow: inset 0 1px 0 #2a2f3e, 0 30px 60px -30px #000; overflow: hidden; }
+.moon { position: absolute; top: 9%; right: 11%; width: 18%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 38% 36%, #efe8d4, #b9b19c 62%, #8f8875); opacity: .22; box-shadow: 0 0 40px 8px rgba(220,214,198,.08); pointer-events: none; }
+.screws { position: absolute; inset: 14px; pointer-events: none; }
+.screws i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: #2b3040; box-shadow: inset 0 1px 1px #000; }
+.screws i:nth-child(1) { left: 0; top: 0; } .screws i:nth-child(2) { right: 0; top: 0; } .screws i:nth-child(3) { left: 0; bottom: 0; } .screws i:nth-child(4) { right: 0; bottom: 0; }
+#pad { position: relative; width: 60%; height: 42%; border-radius: 14px 14px 22px 22px; border: 0; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  background: linear-gradient(180deg, #edc65a 0%, var(--paddle) 40%, #b88f1c 100%);
+  box-shadow: 0 13px 0 var(--paddle-deep), 0 22px 28px -6px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,255,255,.45);
+  transform: translateY(-6px);
+  transition: transform .22s cubic-bezier(.25, 1.4, .45, 1), box-shadow .22s cubic-bezier(.25, 1.4, .45, 1);
+  color: #4d3906; font-family: var(--mono); font-size: .7rem; letter-spacing: .16em; }
+#pad.down { transform: translateY(7px); box-shadow: 0 0 0 var(--paddle-deep), 0 4px 8px -4px rgba(0,0,0,.8), inset 0 2px 6px rgba(0,0,0,.2); transition-duration: .03s; transition-timing-function: ease-out; }
+#pad::before { content: ""; position: absolute; left: 16%; right: 16%; top: 20%; height: 2px; border-radius: 2px; background: rgba(77,57,6,.25); box-shadow: 0 8px 0 rgba(77,57,6,.18), 0 16px 0 rgba(77,57,6,.12); }
+.readout { font-family: var(--mono); font-size: .72rem; color: var(--mist); min-height: 1.3em; text-align: center; }
+
+.call { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr); gap: 28px; }
+.call-ctl { display: flex; flex-direction: column; gap: 14px; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { background: transparent; border: 0; padding: 6px 11px; cursor: pointer; font-size: .8rem; color: var(--mist); }
+.seg button[aria-pressed="true"] { background: var(--panel-2); color: var(--moon); }
+.fieldlabel { font-size: .76rem; color: var(--mist); display: block; margin-bottom: 4px; }
+.timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.timeline li { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 7px 10px; border-radius: 6px; transition: background .3s, opacity .3s; }
+.timeline li .at { font-family: var(--mono); font-size: .74rem; color: var(--mist); }
+.timeline li .what { min-width: 0; }
+.timeline li .tag { font-family: var(--mono); font-size: .66rem; letter-spacing: .06em; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); color: var(--mist); white-space: nowrap; }
+.timeline li .tag.voice { color: var(--ember); border-color: color-mix(in srgb, var(--ember) 40%, transparent); }
+.timeline li .tag.stand { border-style: dashed; color: var(--ember); border-color: color-mix(in srgb, var(--ember) 40%, transparent); }
+.timeline li.now { background: var(--panel-2); }
+.timeline li.now .what { color: var(--paddle); }
+.timeline li.done { opacity: .5; }
+.note { font-size: .78rem; color: var(--mist); }
+
+.cues { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; }
+.cue { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.cue-top { display: flex; gap: 12px; align-items: flex-start; }
+.play { flex: none; width: 42px; height: 42px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; display: grid; place-items: center; transition: background .15s, border-color .15s; }
+.play:hover { border-color: var(--moon); }
+.play svg { width: 15px; height: 15px; fill: var(--moon); }
+.play.on { background: var(--moon); border-color: var(--moon); }
+.play.on svg { fill: var(--night); }
+.cue-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.cue-title .when { font-size: .76rem; color: var(--mist); }
+.cue-desc { font-size: .84rem; color: var(--mist); }
+.cue-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.dur { font-family: var(--mono); font-size: .74rem; color: var(--wire); white-space: nowrap; }
+.sliders { display: grid; grid-template-columns: auto minmax(0, 1fr) 4.2em; gap: 6px 10px; align-items: center; font-size: .78rem; }
+.sliders label { color: var(--mist); }
+.sliders output { font-family: var(--mono); font-size: .72rem; text-align: right; }
+input[type=range] { width: 100%; accent-color: var(--paddle); }
+.band { position: relative; height: 22px; border-radius: 4px; background: #0a0c13; overflow: hidden; }
+.band .pass { position: absolute; top: 0; bottom: 0; background: rgba(143,166,180,.08); border-left: 1px dashed rgba(143,166,180,.4); border-right: 1px dashed rgba(143,166,180,.4); }
+.band i { position: absolute; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--paddle); }
+.band i.n { background: var(--wire); border-radius: 1px; height: 12px; margin-top: -6px; width: 3px; }
+.band i.out { opacity: .3; }
+.bandlbl { display: flex; justify-content: space-between; font-family: var(--mono); font-size: .62rem; color: var(--mist); margin-top: 3px; }
+.reset { background: none; border: 0; color: var(--mist); font-size: .74rem; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; padding: 0; }
+
+.scape { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: .8rem; color: var(--mist); }
+.chip[aria-pressed="true"] { border-color: var(--wire); color: var(--moon); background: rgba(143,166,180,.09); }
+.chip small { color: var(--mist); font-size: .68rem; }
+.preset[aria-pressed="true"] { border-color: var(--paddle); background: rgba(226,182,50,.08); }
+
+textarea { width: 100%; min-height: 220px; background: #0a0c13; color: var(--moon); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-family: var(--mono); font-size: .72rem; resize: vertical; }
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px 18px; }
+summary { cursor: pointer; padding-block: 12px; font-family: var(--display); font-style: italic; font-size: 1.25rem; }
+.finds { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 14px; }
+.finds li { display: flex; flex-direction: column; gap: 4px; padding-left: 14px; border-left: 1px solid var(--line); }
+.finds a, .world a { color: var(--wire); }
+.finds .src { font-size: .76rem; color: var(--mist); }
+.world { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 14px; margin-bottom: 20px; }
+.world > div { border-left: 1px solid var(--line); padding-left: 12px; font-size: .86rem; }
+.world b { display: block; font-weight: 500; margin-bottom: 4px; }
+.scale { font-family: var(--mono); font-size: .8rem; color: var(--paddle); }
+footer { padding-block: 30px 50px; color: var(--mist); font-size: .78rem; border-top: 1px solid var(--line); }
+.toast { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); padding: 8px 14px; border-radius: 8px; font-size: .84rem; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: 1; }
+@media (max-width: 760px) {
+  .hero, .call, .scape { grid-template-columns: minmax(0, 1fr); }
+  .hero { padding-block: 24px 32px; }
+  #scope { display: none; }
+  .vol input { width: 70px; }
+}
+@media (prefers-reduced-motion: reduce) { #pad { transition: none; } }
+</style>
+
+<div class="bar">
+  <div class="wrap">
+    <span class="name">speak to listen</span>
+    <label class="switch" title="Band-limit everything to 300 to 3400 Hz, like the handset speaker"><input type="checkbox" id="earpiece"> phone earpiece <span class="mono muted" style="font-size:.7rem">300–3400 Hz</span></label>
+    <label class="vol">vol <input type="range" id="vol" min="0" max="1" step="0.01" value="0.8"></label>
+    <canvas id="scope" width="240" height="56" aria-hidden="true"></canvas>
+    <button class="btn" id="stopall">stop all</button>
+  </div>
+</div>
+
+<main class="wrap">
+  <section class="hero" aria-labelledby="t-hero">
+    <div class="hero-copy">
+      <span class="eyebrow">supermoon · december 2026 · sound</span>
+      <h1 id="t-hero">an old line, left open, still listening</h1>
+      <p>Press the yellow paddle, or hold the space bar. Going down, you hear the weight of the hook and a relay pulling in. Coming up, the spring, and the relay letting go. No two presses are quite the same.</p>
+      <p>Everything is synthesised in your browser. Turn on <em>phone earpiece</em> to hear it the way the handset will.</p>
+    </div>
+    <div class="padzone">
+      <div class="chassis">
+        <div class="moon" aria-hidden="true"></div>
+        <div class="screws" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <button id="pad" aria-label="The hook paddle. Press and release, or hold the space bar">hook</button>
+      </div>
+      <div class="readout" id="readout">press, hold, release</div>
+    </div>
+  </section>
+
+  <section aria-labelledby="t-call">
+    <div class="sec-head">
+      <span class="eyebrow">a whole call</span>
+      <h2 id="t-call">Listen to one call, start to finish</h2>
+      <p class="muted">Kesh's recorded voice plays where the booth speaks: the intro, the hold hint and the outro. The visitor's message and the stranger's reply are stand-ins, a murmur under the line.</p>
+    </div>
+    <div class="call">
+      <div class="call-ctl">
+        <div><span class="fieldlabel">the message is</span>
+          <div class="seg" id="outcome"><button aria-pressed="true" data-v="success">received</button><button aria-pressed="false" data-v="error">lost</button></div></div>
+        <div><span class="fieldlabel">what comes back</span>
+          <div class="seg" id="returns"><button aria-pressed="true" data-v="reply">a stranger</button><button aria-pressed="false" data-v="echo">only my echo</button></div></div>
+        <div><span class="fieldlabel">the visitor</span>
+          <div class="seg" id="holds"><button aria-pressed="true" data-v="no">lets go of the paddle</button><button aria-pressed="false" data-v="yes">holds it while talking</button></div></div>
+        <div><span class="fieldlabel">sound world</span>
+          <div class="seg" id="world"><button aria-pressed="true" data-v="A">the line</button><button aria-pressed="false" data-v="B">the keeper</button></div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="playcall">play the call</button><button class="btn" id="stopcall">stop</button></div>
+        <p class="mono muted" id="calltime" style="font-size:.74rem">0.0 s</p>
+        <p class="note" id="promptnote"></p>
+      </div>
+      <ol class="timeline" id="timeline"></ol>
+    </div>
+  </section>
+
+  <section aria-labelledby="t-cues">
+    <div class="sec-head">
+      <span class="eyebrow">cues, in the order a call meets them</span>
+      <h2 id="t-cues">Each sound, on its own</h2>
+      <p class="muted">Each card plays the cue exactly as it renders for the Pi. A is the telephone line. Where there is a B marked <em>keeper</em>, it is the older, staticky take: the void as an old keeper of messages, patient and kind. Pitch moves in semitones. The strip shows where the energy sits against the handset band (dashed); anything outside it is lost on the booth.</p>
+    </div>
+    <div class="cues" id="cues"></div>
+  </section>
+
+  <section aria-labelledby="t-scape">
+    <div class="sec-head">
+      <span class="eyebrow">the open line</span>
+      <h2 id="t-scape">The void, running</h2>
+      <p class="muted">The beds, running continuously: hiss, crackle, the hum, a slow breath, the sweep, a few far notes, and crosstalk from other lines. Pick a moment and switch layers on and off. It always fades in from silence over 3 seconds, the way the lead-in does.</p>
+    </div>
+    <div class="scape">
+      <div class="panel">
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="scapego">open the line</button><button class="btn" id="scapestop">let it fade</button></div>
+        <div><span class="fieldlabel">moment</span><div class="chips" id="presets"></div></div>
+        <div><span class="fieldlabel">layers</span><div class="chips" id="layers"></div></div>
+      </div>
+      <div class="panel">
+        <div class="sliders" id="scapesliders"></div>
+        <p class="note">Sub and breath sit around D3 (147 Hz). They give the room weight on headphones and mostly vanish on the handset. The hum and hiss carry the void there.</p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="t-export">
+    <div class="sec-head">
+      <span class="eyebrow">for the booth</span>
+      <h2 id="t-export">Export to the Pi</h2>
+      <p class="muted">Copies every cue's current settings with its resolved synth voices. Save it as <span class="mono">sounddesign/cues.json</span>, then run <span class="mono">python3 render_sounds.py --json cues.json</span>. You get mono 16-bit 24 kHz WAVs, with four varied takes of each paddle sound to rotate through.</p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"><button class="btn primary" id="copy">copy JSON</button><button class="btn" id="resetall">reset every cue</button></div>
+    <textarea id="json" readonly aria-label="Exported cue JSON"></textarea>
+  </section>
+
+  <section aria-labelledby="t-why">
+    <details id="why">
+      <summary id="t-why">Why it sounds like this</summary>
+      <div class="world">
+        <div><b>Key: D Dorian, leaning Aeolian</b><span class="scale">D E F G A B C · B♭ for longing</span><p class="muted" style="margin-top:6px">Minor, but plainspoken: Dorian is the most neutral of the minor modes, so it aches without pleading. Harmony stays in open fifths and sus2, with no thirds stacked into chords. Only <em>received</em> touches home, and only by a step. <em>Lost</em> stops on C, a note that never resolves.</p></div>
+        <div><b>Five materials</b><p class="muted"><b style="display:inline;color:var(--moon)">The line</b>: hiss, crackle and crosstalk. <b style="display:inline;color:var(--moon)">The hum</b>: a beating D4 carrier and a low breath. <b style="display:inline;color:var(--moon)">The mechanism</b>: bakelite, a metal lever and a relay. <b style="display:inline;color:var(--moon)">The far tone</b>: a soft, detuned, filtered voice that wavers with age instead of ringing like a bell. <b style="display:inline;color:var(--moon)">The keeper</b>: all of the above, older, slower, with wow and flutter.</p></div>
+        <div><b>Built for the handset</b><p class="muted">Each cue keeps its identity between 300 and 3400 Hz. There are no signalling tones: no 425 Hz, no steady 350 + 440, no 480 + 620, no ringback cadence. Low layers are for weight only.</p></div>
+      </div>
+      <ul class="finds" id="finds"></ul>
+    </details>
+  </section>
+</main>
+<footer><div class="wrap">Speak to Listen by Kesh, for supermoon. Synthesised with the Web Audio API. The same voices render to WAV with <span class="mono">sounddesign/render_sounds.py</span>.</div></footer>
+<div class="toast" id="toast" role="status"></div>
+
+<script id="s2l-engine">
+// Shared synthesis engine: pure functions, no DOM. The page plays these voice lists with Web Audio;
+// export_cues.js and render_sounds.py consume the same lists, so the booth hears what the page plays.
+const S2L = (() => {
+  const MODE = [0, 2, 3, 5, 7, 9, 10]; // D Dorian
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+  const deg = (d, oct = 4) => { const o = Math.floor(d / 7), i = ((d % 7) + 7) % 7; return mtof(12 * (oct + 1) + 2 + 12 * o + MODE[i]); };
+  function rngOf(seed) { let a = (seed >>> 0) || 1; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function seedOf(s) { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+  const opt = o => Object.assign({}, o.trem ? { trem: o.trem } : {}, o.fil ? { fil: o.fil } : {}, o.vib ? { vib: o.vib } : {});
+  const tone = (t, dur, g, f, parts, env, o = {}) => Object.assign({ k: 'tone', bus: o.bus || 'fx', t, dur, g, f, parts, env }, opt(o));
+  const noise = (t, dur, g, fil, env, o = {}) => Object.assign({ k: 'noise', bus: o.bus || 'fx', t, dur, g, fil, env }, opt(o));
+  const HARM = n => Array.from({ length: n }, (_, i) => [i + 1, 1 / (i + 1), 1]);
+
+  const D3 = deg(0, 3), A3 = deg(4, 3), D4 = deg(0, 4), E4 = deg(1, 4), F4 = deg(2, 4), G4 = deg(3, 4), A4 = deg(4, 4);
+  const C5 = deg(6, 4), D5 = deg(0, 5), E5 = deg(1, 5), F5 = deg(2, 5), A5 = deg(4, 5), Bb4 = mtof(70);
+
+  // The far tone: a soft, slightly detuned voice, lowpassed like an old receiver. old = wow/flutter + darker.
+  function far(t, f, o = {}) {
+    const dur = o.dur ?? 1.6, b = o.bright ?? 1, g = o.g ?? .1, old = !!o.old;
+    const parts = [[1, 1, 1], [2, .3 * b, .7], [3, .13 * b, .5], [4, .05 * b, .4]];
+    const env = { a: o.a ?? .04, h: o.h ?? 0, tau: o.tau ?? dur * .42, rel: Math.min(.3, dur * .3) };
+    const fil = { type: 'lowpass', q: .7, f: o.lp ?? (old ? 1300 : 1900) };
+    return [-1, 1].map(s => tone(t, dur, g * .5, f * (1 + s * (old ? .0025 : .0015)), parts, env,
+      Object.assign({ bus: o.bus, fil }, old ? { vib: { rate: s < 0 ? .55 : .7, cents: 9 } } : {})));
+  }
+  // A relay or exchange contact: a click, its bounce, and a tiny metal ring.
+  const relay = (t, g = .1, f = 3200) => [
+    noise(t, .006, g, { type: 'bandpass', q: 3, f }, { a: .0002, h: 0, tau: .0007, rel: .002 }),
+    noise(t + .0022, .005, g * .45, { type: 'bandpass', q: 3, f: f * 1.12 }, { a: .0002, h: 0, tau: .0006, rel: .002 }),
+    tone(t, .02, g * .25, f * .47, [[1, 1, 1], [1.63, .6, .7]], { a: .0002, h: 0, tau: .004, rel: .004 })];
+  const crackle = (t, g, f) => noise(t, .005, g, { type: 'bandpass', q: 1.2, f }, { a: .0001, h: 0, tau: .0009, rel: .002 }, { bus: 'crackle' });
+  // Crosstalk: a voice two lines over. A gliding buzz through a wandering formant, syllabic, never intelligible.
+  function voiceLike(t, dur, g, rng, o = {}) {
+    const pts = [[0, 140 + rng() * 60]]; for (let x = .22; x < dur - .1; x += .16 + rng() * .26) pts.push([x, 115 + rng() * 115]); pts.push([dur, 125]);
+    const fp = [[0, 700]]; for (let x = .18; x < dur - .1; x += .11 + rng() * .2) fp.push([x, 450 + rng() * 1100]); fp.push([dur, 650]);
+    const E = { a: o.a ?? .4, h: 0, tau: 1e4, rel: o.rel ?? .4 }, bus = o.bus || 'fx';
+    return [tone(t, dur, g, pts, HARM(14), E, { bus, fil: { type: 'bandpass', q: 2.2, f: fp }, trem: { rate: 3.1 + rng() * 1.6, depth: .85 } }),
+      noise(t, dur, g * .45, { type: 'bandpass', q: 3, f: fp }, E, { bus, trem: { rate: 4 + rng(), depth: .9 } })];
+  }
+  const breathOut = (t, dur, g) => noise(t, dur, g, { type: 'bandpass', q: 1.4, f: [[0, 900], [dur, 320]] }, { a: dur * .3, h: 0, tau: dur * .35, rel: dur * .2 });
+
+  // The scape. mix = per-layer gain 0..1. o.old = the keeper: darker hiss that breathes, more crackle, wavering pitch.
+  function scape(dur, mix, rng, o = {}) {
+    const A = o.a ?? Math.min(2.5, dur / 3), R = o.rel ?? A, E = { a: A, h: 0, tau: 1e4, rel: R }, vs = [], old = !!o.old;
+    const wow = old ? { vib: { rate: .3 + rng() * .2, cents: 7 } } : {};
+    if (mix.hiss) {
+      vs.push(noise(0, dur, .05 * mix.hiss, { type: 'bandpass', q: .45, f: old ? 1100 : 1600 }, E, { bus: 'hiss', trem: { rate: old ? .09 + rng() * .05 : .05 + rng() * .04, depth: old ? .6 : .2 } }));
+      if (old) vs.push(noise(0, dur, .03 * mix.hiss, { type: 'bandpass', q: 1.2, f: [[0, 2400], [dur * .5, 1700], [dur, 2600]] }, E, { bus: 'hiss', trem: { rate: .045, depth: .7 } }));
+    }
+    if (mix.crackle) {
+      const n = Math.round(dur * (old ? 2.2 : .8));
+      for (let i = 0; i < n; i++) vs.push(crackle(rng() * (dur - .01), .045 * mix.crackle * (.25 + rng() * .75) * (rng() < .1 ? 2 : 1), (old ? 900 : 1300) + rng() * 2400));
+    }
+    if (mix.hum) for (const d of [-1, 1]) vs.push(tone(0, dur, .04 * mix.hum, D4 * (1 + d * .0006), [[1, 1, 1], [2, .32, 1], [3, .13, 1], [4, .05, 1]], E, Object.assign({ bus: 'hum', trem: { rate: .06 + rng() * .03, depth: .3 } }, wow)));
+    if (mix.sub) vs.push(tone(0, dur, .055 * mix.sub, D3, [[1, 1, 1], [2, .25, 1], [3, .08, 1]], E, Object.assign({ bus: 'sub' }, wow)));
+    if (mix.breath) { // a slow, heavy swell: something leaning in
+      vs.push(noise(0, dur, .09 * mix.breath, { type: 'bandpass', q: 1.6, f: [[0, 260], [dur * .5, 520], [dur, 280]] }, E, { bus: 'breath', trem: { rate: .11 + rng() * .04, depth: .85 } }));
+      vs.push(tone(0, dur, .03 * mix.breath, A3 * .5, HARM(8), E, Object.assign({ bus: 'breath', fil: { type: 'lowpass', q: 1.5, f: 420 }, trem: { rate: .11, depth: .8 } }, wow)));
+    }
+    if (mix.sweep) {
+      const peak = (old ? 900 : 1200) + rng() * 700, mid = dur * (.35 + rng() * .3);
+      vs.push(tone(0, dur, .02 * mix.sweep, A3, HARM(10), E, Object.assign({ bus: 'sweep', fil: { type: 'lowpass', q: 3, f: [[0, 360], [mid, peak], [dur, 400]] } }, wow)));
+      vs.push(noise(0, dur, .06 * mix.sweep, { type: 'bandpass', q: 4, f: [[0, 480], [dur - mid, 1300 + rng() * 500], [dur, 560]] }, E, { bus: 'sweep', trem: { rate: .09, depth: .4 } }));
+    }
+    if (mix.melody && dur > 4) {
+      const n = Math.max(1, Math.round(dur / 7 * (o.density ?? 1))), pool = [0, 1, 2, 3, 6, 7, 2, 0];
+      for (let i = 0; i < n; i++) {
+        const t = A * .5 + rng() * Math.max(.1, dur - A * .5 - 3.4);
+        vs.push(...far(t, deg(pool[Math.floor(rng() * pool.length)], 4) * (rng() < .3 ? 2 : 1), { dur: 3.2, g: .045 * mix.melody, a: .3, lp: 1300, old, bus: 'melody' }));
+      }
+    }
+    if (mix.crosstalk && dur > 4) {
+      const L = Math.min(dur * .5, 2.5 + rng() * 3), t = rng() * (dur - L);
+      vs.push(...voiceLike(t, L, .018 * mix.crosstalk, rng, { a: 1, rel: 1, bus: 'crosstalk' }));
+    }
+    return vs.sort((x, y) => x.t - y.t);
+  }
+  const KEEPER = { hiss: 1, crackle: 1, hum: 1, sub: .7, breath: 1, sweep: .5, melody: .5, crosstalk: .2 };
+
+  function paddleDown(v, rng, J) {
+    const j = x => 1 + (rng() * 2 - 1) * x * J, g = j(.1);
+    if (v === 'B') { // an older, heavier hook: no metal ring, a slower relay
+      return [
+        noise(0, .016, .36 * g, { type: 'bandpass', q: .6, f: 1100 * j(.15) }, { a: .0005, h: 0, tau: .003, rel: .004 }),
+        tone(.0005, .11, .48 * g, [[0, 300 * j(.03)], [.05, 280 * j(.03)]], [[1, 1, 1], [1.59, .55, .6], [2.3, .25, .4], [3.1, .1, .3]], { a: .0008, h: .001, tau: .02 * j(.12), rel: .015 }),
+        tone(0, .09, .3 * g, [[0, 110], [.06, 90]], [[1, 1, 1]], { a: .001, h: 0, tau: .025, rel: .015 }, { bus: 'sub' }),
+        ...relay(.019 * j(.3), .08 * g, 2600 * j(.1))];
+    }
+    return [
+      noise(0, .012, .32 * g, { type: 'bandpass', q: .7, f: 1600 * j(.15) }, { a: .0004, h: 0, tau: .0022, rel: .004 }),
+      tone(.0005, .1, .42 * g, [[0, G4 * j(.03)], [.05, G4 * .95 * j(.02)]], [[1, 1, 1], [1.56, .5, .6], [2.42, .22, .4], [3.3, .08, .3]], { a: .0007, h: .001, tau: .016 * j(.12), rel: .015 }),
+      tone(.001, .05, .05 * g, 1840 * j(.04), [[1, 1, 1], [1.47, .6, .8], [2.15, .35, .6]], { a: .0003, h: 0, tau: .008 * j(.2), rel: .01 }),
+      tone(0, .09, .28 * g, [[0, 120], [.06, 95]], [[1, 1, 1]], { a: .001, h: 0, tau: .022, rel: .015 }, { bus: 'sub' }),
+      ...relay(.012 * j(.3), .1 * g, 3200 * j(.1))];
+  }
+  function paddleUp(v, rng, J) {
+    const j = x => 1 + (rng() * 2 - 1) * x * J, g = j(.1);
+    if (v === 'B') return [
+      noise(0, .006, .3 * g, { type: 'bandpass', q: 1, f: 3000 * j(.15) }, { a: .0002, h: 0, tau: .001, rel: .002 }),
+      tone(.0005, .05, .22 * g, 520 * j(.03), [[1, 1, 1], [1.6, .4, .5]], { a: .0005, h: 0, tau: .007 * j(.12), rel: .01 }),
+      ...relay(.008 * j(.3), .06 * g, 2400 * j(.1))];
+    return [
+      noise(0, .006, .36 * g, { type: 'bandpass', q: 1.1, f: 3600 * j(.15) }, { a: .0002, h: 0, tau: .0011, rel: .002 }),
+      tone(.0005, .05, .27 * g, [[0, 560 * j(.03)], [.03, 585 * j(.03)]], [[1, 1, 1], [1.62, .4, .5], [2.5, .15, .35]], { a: .0005, h: 0, tau: .008 * j(.12), rel: .01 }),
+      tone(.002, .06, .035 * g, [[0, 2250 * j(.05)], [.05, 2330 * j(.05)]], [[1, 1, 1], [1.38, .5, .7]], { a: .0005, h: 0, tau: .018 * j(.2), rel: .012 }),
+      ...relay(.007 * j(.3), .07 * g, 2500 * j(.1))];
+  }
+  const knock = (t, g) => [noise(t, .01, g * .5, { type: 'bandpass', q: .8, f: 1300 }, { a: .001, h: 0, tau: .002, rel: .004 }),
+    tone(t, .08, g, [[0, 330], [.04, 318]], [[1, 1, 1], [1.56, .5, .6], [2.4, .2, .4]], { a: .002, h: 0, tau: .02, rel: .02 })];
+  const sortT = vs => vs.sort((x, y) => x.t - y.t);
+
+  const CUES = {
+    lead_in: { name: 'Lead-in', when: 'handset lifted', desc: 'An exchange relay connects, then the open line fades in from silence: hiss, the hum, a low sweep.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B'
+        ? scape(3, { hiss: 1, crackle: 1, hum: .9, sub: .6, breath: .8 }, rng, { a: 2.8, rel: .15, old: true })
+        : sortT([...relay(.08, .08, 2900), ...scape(3, { hiss: 1, hum: .8, sub: .5, sweep: .3, crackle: .3 }, rng, { a: 2.8, rel: .15 })]) },
+    intro_bed: { name: 'Under the intro', when: 'beneath the 33 s intro', def: { level: -12 }, desc: 'The line stays open under Kesh\'s voice, about 20 dB below it. Optional.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B' ? scape(36, { hiss: .6, crackle: .6, hum: .5, sub: .3, breath: .4 }, rng, { a: 2, rel: 2, old: true })
+        : scape(36, { hiss: .6, hum: .5, sub: .3, sweep: .15, crackle: .2 }, rng, { a: 2, rel: 2 }) },
+    speak_now: { name: 'The tone', when: '"after the tone, say what you…"', desc: 'D and A, an open fifth, soft at the edges. A tone, but not one the telephone network uses.', vars: ['fifth', 'single D'],
+      build: v => v === 'B' ? far(0, D5, { dur: .5, g: .17, a: .012, tau: .18 })
+        : [...far(0, D5, { dur: .55, g: .15, a: .015, tau: .2 }), ...far(0, A5, { dur: .55, g: .08, a: .015, tau: .18 })] },
+    recording: { name: 'While you speak', when: 'recording', def: { level: -14 }, desc: 'Comfort noise: a faint hiss so the line never sounds dead while someone is talking.', vars: ['hiss', 'hiss and hum'],
+      build: (v, rng) => scape(10, { hiss: .5, hum: v === 'B' ? .2 : 0 }, rng, { a: .6, rel: .6 }) },
+    paddle_down: { name: 'Hook down', when: 'every press, any state', jitter: true, desc: 'A bakelite thud on G4 that sags 5%, a short metal lever tick, then a relay pulling in 9 to 16 ms later. Peaks in the first millisecond.', vars: ['bakelite and metal', 'older, heavier'],
+      build: (v, rng, J) => paddleDown(v, rng, J) },
+    paddle_up: { name: 'Hook up', when: 'every release, any state', jitter: true, desc: 'Lighter: a click, a small body that lifts in pitch, a faint spring, and the relay letting go.', vars: ['spring and relay', 'dry'],
+      build: (v, rng, J) => paddleUp(v, rng, J) },
+    sent: { name: 'Sent', when: 'the paddle ends the message', desc: 'Two even D pips (the beep in the flow), then the hiss carries the message off down the line.', vars: ['two pips', 'relay and one pip'],
+      build: v => sortT(v === 'B' ? [...relay(0, .08, 2800), ...far(.05, D5, { dur: .2, g: .13, a: .006, tau: .08 }), noise(.2, 1, .05, { type: 'bandpass', q: 1.5, f: [[0, 1600], [1, 420]] }, { a: .05, h: 0, tau: .35, rel: .15 })]
+        : [...far(0, D5, { dur: .13, g: .13, a: .006, tau: .05 }), ...far(.17, D5, { dur: .13, g: .12, a: .006, tau: .05 }), noise(.3, 1, .06, { type: 'bandpass', q: 1.5, f: [[0, 1800], [1, 480]] }, { a: .05, h: 0, tau: .35, rel: .15 })]) },
+    void_wait: { name: 'The void', when: 'waiting, 4 to 8 s', desc: 'The hum, the sweep opening and closing once, crosstalk from other lines, one or two far notes. Length sets 4 to 8 s.', vars: ['the line', 'keeper'],
+      build: (v, rng) => {
+        if (v !== 'B') return scape(6, { hiss: .8, crackle: .4, hum: 1, sub: .6, sweep: 1, melody: .8, crosstalk: .6 }, rng, { a: .8, rel: 1.2 });
+        const s = scape(6, Object.assign({}, KEEPER, { melody: 0 }), rng, { a: .8, rel: 1.2, old: true });
+        [[1.0, F4], [2.5, E4], [3.9, C5]].forEach(([t, f]) => s.push(...far(t, f, { dur: 2.4, g: .05, a: .25, lp: 1100, old: true, bus: 'melody' })));
+        return sortT(s);
+      } },
+    success: { name: 'Received', when: 'the message is kept', desc: 'Not a win. The line takes it: a relay, then E settles to D over a low open fifth. Home, but only by a step.', vars: ['the line', 'keeper: a slow nod'],
+      build: (v, rng) => v === 'B'
+        ? sortT([breathOut(0, 1.6, .08), ...far(.25, G4, { dur: 1.3, g: .11, a: .2, lp: 1100, old: true }), ...far(.9, D4, { dur: 2.0, g: .13, a: .25, lp: 1000, old: true }),
+          ...scape(2.8, { crackle: .6 }, rng, { a: .3, rel: .6, old: true })])
+        : sortT([...relay(0, .06, 2700), ...far(.12, E5, { dur: .9, g: .07, a: .06, lp: 1500 }), ...far(.55, D5, { dur: 1.6, g: .08, a: .08, lp: 1400 }),
+          tone(.1, 1.9, .035, D4, [[1, 1, 1], [1.5, .7, 1], [2, .2, 1]], { a: .25, h: 0, tau: .8, rel: .4 }, { fil: { type: 'lowpass', q: .7, f: 1200 } })]) },
+    error: { name: 'Lost', when: 'too short or no voice', def: { level: 3 }, desc: 'The call did not go through. The line drops out with a relay, and F falls to C and stays there. Never a buzzer.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B'
+        ? sortT([...scape(2.2, { hiss: .9, crackle: 1 }, rng, { a: .05, rel: 1.6, old: true }), ...far(.3, F4, { dur: 1.0, g: .06, a: .12, lp: 1000, old: true }), ...far(.8, E4, { dur: 1.6, g: .055, a: .15, lp: 900, old: true })])
+        : sortT([...relay(0, .07, 2300), noise(0, .6, .04, { type: 'bandpass', q: .5, f: 1500 }, { a: .005, h: .05, tau: .12, rel: .1 }),
+          ...far(.25, F5, { dur: .9, g: .07, a: .05, lp: 1300, bright: .7 }), ...far(.62, C5, { dur: 1.6, g: .065, a: .07, lp: 1100, bright: .6 })]) },
+    hold_hint: { name: 'Before the hold hint', when: 'paddle held while talking', desc: 'Two soft knocks and a far E, to turn the head before Kesh says "release the paddle".', vars: ['knocks and E', 'knocks only'],
+      build: v => sortT([...knock(0, .16), ...knock(.22, .13), ...(v === 'B' ? [] : far(.45, E5, { dur: .9, g: .06, a: .05 }))]) },
+    reply_arrives: { name: 'A stranger', when: 'before a stranger\'s message', def: { level: 4 }, desc: 'A line connects somewhere far off: crackle, a voice two lines over, a far open fifth with no third. Someone else is out there.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B'
+        ? sortT([...scape(2.8, { hiss: .8, crackle: 1, breath: .6 }, rng, { a: .6, rel: .5, old: true }), ...voiceLike(.3, 2.2, .03, rng, { a: .9, rel: .5 }), ...far(.8, D4, { dur: 2, g: .05, a: .4, lp: 900, old: true })])
+        : sortT([...relay(0, .07, 3000), crackle(.1, .05, 2200), crackle(.4, .03, 1500), crackle(.9, .04, 2900), ...voiceLike(.15, 1.8, .03, rng, { a: .8, rel: .5 }),
+          ...far(.6, D5, { dur: 1.8, g: .045, a: .35, lp: 1000 }), ...far(.75, A4, { dur: 1.7, g: .04, a: .35, lp: 1000 })]) },
+    echo: { name: 'Only your echo', when: 'before your own voice returns', desc: 'Your own tone comes back alone, each return darker and quieter. No other line, no crackle.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B'
+        ? sortT([...[0, 1, 2, 3].flatMap(i => far(i * .38, D5, { dur: .6, g: .12 * .52 ** i, a: .02, lp: 1600 * .72 ** i, old: true })), ...scape(2.2, { crackle: .7, hiss: .4 }, rng, { a: .9, rel: .6, old: true })])
+        : [0, 1, 2, 3].flatMap(i => far(i * .32, D5, { dur: .5, g: .12 * .5 ** i, a: .015, lp: 1900 * .7 ** i })) },
+    reply_bed: { name: 'Under a message', when: 'beneath a stranger or your echo', def: { level: -10 }, desc: 'Hiss and hum only, so the words stay clear.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B' ? scape(20, { hiss: .6, crackle: .5, hum: .4, sub: .3, breath: .3 }, rng, { a: 1.5, rel: 1.5, old: true }) : scape(20, { hiss: .6, hum: .4, sub: .3 }, rng, { a: 1.5, rel: 1.5 }) },
+    hang_up: { name: 'Hang up', when: 'the handset goes back', desc: 'The full weight of the hook, a relay, and the line folding shut. No music: the call simply ends.', vars: ['the line', 'keeper'],
+      build: (v, rng) => sortT([noise(0, .015, .36, { type: 'bandpass', q: .6, f: 1200 }, { a: .0005, h: 0, tau: .003, rel: .004 }),
+        tone(.0005, .13, .46, [[0, 330], [.06, 300]], [[1, 1, 1], [1.56, .5, .6], [2.42, .25, .4]], { a: .0008, h: 0, tau: .024, rel: .02 }),
+        tone(0, .1, .3, [[0, 105], [.07, 85]], [[1, 1, 1]], { a: .001, h: 0, tau: .03, rel: .02 }, { bus: 'sub' }), ...relay(.02, .09, 2600),
+        ...(v === 'B' ? [breathOut(.08, 1.6, .05), ...scape(1.8, { crackle: .8, hiss: .6 }, rng, { a: .02, rel: 1.4, old: true }), ...far(.25, D4, { dur: 1.6, g: .04, a: .2, lp: 800, old: true })]
+          : [noise(.03, .5, .05, { type: 'lowpass', q: .7, f: [[0, 2500], [.45, 300]] }, { a: .002, h: .02, tau: .15, rel: .1 })])]) },
+    parked: { name: 'Left off the hook', when: 'handset left off', def: { level: -14 }, desc: 'A 20 s bed that fades at both ends for looping: the line left open for nobody.', vars: ['the line', 'keeper'],
+      build: (v, rng) => v === 'B' ? scape(20, Object.fromEntries(Object.entries(KEEPER).map(([k, x]) => [k, x * .45])), rng, { a: 3, rel: 3, old: true, density: .6 })
+        : scape(20, { hiss: .8, crackle: .5, hum: .5, sub: .3, sweep: .25, crosstalk: .3 }, rng, { a: 3, rel: 3 }) },
+  };
+  const ORDER = ['lead_in', 'intro_bed', 'speak_now', 'recording', 'paddle_down', 'paddle_up', 'hold_hint', 'sent', 'void_wait', 'success', 'error', 'reply_arrives', 'echo', 'reply_bed', 'hang_up', 'parked'];
+  const BASE = { pitch: 0, len: 1, bright: 1, level: 0, variant: 'A' };
+
+  const clampF = x => Math.min(11000, Math.max(20, x));
+  const rnd = x => Math.round(x * 1e5) / 1e5;
+  function roundDeep(o) { if (typeof o === 'number') return rnd(o); if (Array.isArray(o)) return o.map(roundDeep); if (o && typeof o === 'object') { const r = {}; for (const k in o) r[k] = roundDeep(o[k]); return r; } return o; }
+  function xform(vs, p) {
+    const r = 2 ** (p.pitch / 12), L = p.len, B = p.bright, G = 10 ** (p.level / 20), fb = r * 2 ** ((B - 1) * 1.2);
+    const sp = (f, m) => typeof f === 'number' ? clampF(f * m) : f.map(([t, x]) => [t * L, clampF(x * m)]);
+    return vs.map(v => {
+      const o = Object.assign({}, v, { t: v.t * L, dur: v.dur * L, g: v.g * G, env: { a: v.env.a * L, h: v.env.h * L, tau: v.env.tau * L, rel: v.env.rel * L } });
+      if (v.k === 'tone') { o.f = sp(v.f, r); o.parts = v.parts.map(([q, a, d]) => [q, q > 1.05 ? a * B : a, d]); }
+      if (v.fil) o.fil = Object.assign({}, v.fil, { f: sp(v.fil.f, fb) });
+      return roundDeep(o);
+    });
+  }
+  const paramsOf = (id, over) => Object.assign({}, BASE, CUES[id].def || {}, over || {});
+  function buildCue(id, p, seed, J = 0) { return xform(CUES[id].build(p.variant, rngOf(seed ?? seedOf(id)), J), p); }
+  const length = vs => vs.reduce((m, v) => Math.max(m, v.t + v.dur), 0);
+  function exportAll(state = {}) {
+    const cues = {};
+    for (const id of ORDER) {
+      const c = CUES[id], p = paramsOf(id, state[id]);
+      const e = { name: c.name, when: c.when, params: p, voices: buildCue(id, p, seedOf(id), 0) };
+      if (c.jitter) e.variants = [1, 2, 3, 4].map(s => buildCue(id, p, seedOf(id) + s * 7919, 1));
+      if (!c.jitter) { const ov = p.variant === 'A' ? 'B' : 'A'; e.alt = { variant: ov, label: c.vars['AB'.indexOf(ov)], voices: buildCue(id, Object.assign({}, p, { variant: ov }), seedOf(id), 0) }; }
+      e.seconds = rnd(length(e.voices));
+      cues[id] = e;
+    }
+    return { format: 's2l-cues/1', sampleRate: 24000, master: 0.85, key: 'D Dorian', cues };
+  }
+  return { CUES, ORDER, BASE, KEEPER, deg, rngOf, seedOf, far, voiceLike, scape, xform, buildCue, paramsOf, exportAll, length };
+})();
+if (typeof module !== 'undefined') module.exports = S2L;
+</script>
+
+<script>
+(() => {
+const E = S2L, $ = s => document.querySelector(s);
+const MASTER = 0.85;
+let state = {};
+try { state = JSON.parse(localStorage.getItem('s2l-cues-v2') || '{}') || {}; } catch (e) { state = {}; }
+const save = () => { try { localStorage.setItem('s2l-cues-v2', JSON.stringify(state)); } catch (e) {} };
+const P = id => E.paramsOf(id, state[id]);
+const LAYERS = [{ id: 'hiss', name: 'hiss', note: 'the open line' }, { id: 'crackle', name: 'crackle', note: 'dust' }, { id: 'hum', name: 'hum', note: 'D4 carrier' }, { id: 'sub', name: 'sub', note: 'D3' }, { id: 'breath', name: 'breath', note: 'a slow swell' }, { id: 'sweep', name: 'sweep', note: 'drone' }, { id: 'melody', name: 'far notes', note: 'D Dorian' }, { id: 'crosstalk', name: 'crosstalk', note: 'other lines' }];
+
+/* ---------- audio graph ---------- */
+let ctx = null; const N = {};
+function audio() {
+  if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return ctx; }
+  ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), d = nb.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  N.noise = nb;
+  N.pre = ctx.createGain(); N.pre.gain.value = MASTER;
+  N.dry = ctx.createGain(); N.wet = ctx.createGain();
+  const ear = $('#earpiece').checked; N.dry.gain.value = ear ? 0 : 1; N.wet.gain.value = ear ? 1 : 0;
+  const bq = (type, f, q, gain) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = type === 'peaking' ? q : 20 * Math.log10(q); if (gain) b.gain.value = gain; return b; };
+  const chain = [bq('highpass', 300, .707), bq('highpass', 300, .707), bq('lowpass', 3400, .707), bq('lowpass', 3400, .707), bq('peaking', 1800, .8, 3)];
+  const sh = ctx.createWaveShaper(), curve = new Float32Array(1024);
+  for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; curve[i] = Math.tanh(1.8 * x) / Math.tanh(1.8); }
+  sh.curve = curve;
+  N.pre.connect(N.dry); let n = N.pre; for (const c of chain) { n.connect(c); n = c; } n.connect(sh); sh.connect(N.wet);
+  N.vol = ctx.createGain(); N.vol.gain.value = +$('#vol').value;
+  N.dry.connect(N.vol); N.wet.connect(N.vol);
+  const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -6; comp.ratio.value = 8; comp.attack.value = .001; comp.release.value = .1;
+  N.an = ctx.createAnalyser(); N.an.fftSize = 1024;
+  N.vol.connect(comp); comp.connect(N.an); N.an.connect(ctx.destination);
+  N.pad = ctx.createGain(); N.pad.connect(N.pre);
+  newSfx();
+  N.scape = ctx.createGain(); N.scape.gain.value = 0; N.scape.connect(N.pre);
+  N.bus = {};
+  for (const L of LAYERS) { N.bus[L.id] = ctx.createGain(); N.bus[L.id].gain.value = layerGain(L.id); N.bus[L.id].connect(N.scape); }
+  drawScope();
+  return ctx;
+}
+function newSfx() { N.sfx = ctx.createGain(); N.sfx.connect(N.pre); }
+function stopSfx() { if (!ctx) return; const old = N.sfx; old.gain.setTargetAtTime(0, ctx.currentTime, .04); setTimeout(() => old.disconnect(), 500); newSfx(); }
+
+const nyq = () => ctx.sampleRate / 2 - 100;
+function setPath(param, f, s, mul = 1) {
+  if (typeof f === 'number') { param.setValueAtTime(Math.min(f * mul, nyq()), s); return; }
+  param.setValueAtTime(Math.min(f[0][1] * mul, nyq()), s + f[0][0]);
+  for (let i = 1; i < f.length; i++) param.exponentialRampToValueAtTime(Math.min(f[i][1] * mul, nyq()), s + f[i][0]);
+}
+function playVoice(v, t0, dest) {
+  const s = t0 + v.t, e = s + v.dur, En = v.env;
+  const fade = ctx.createGain();
+  fade.gain.setValueAtTime(1, s); fade.gain.setValueAtTime(1, Math.max(s, e - En.rel)); fade.gain.linearRampToValueAtTime(0, e);
+  fade.connect(dest); let tail = fade;
+  if (v.trem) {
+    const tg = ctx.createGain(); tg.gain.value = 1 - v.trem.depth / 2;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = v.trem.rate;
+    const lg = ctx.createGain(); lg.gain.value = v.trem.depth / 2;
+    lfo.connect(lg); lg.connect(tg.gain); lfo.start(s); lfo.stop(e + .05);
+    tg.connect(tail); tail = tg;
+  }
+  if (v.fil) {
+    const b = ctx.createBiquadFilter(); b.type = v.fil.type;
+    b.Q.value = v.fil.type === 'bandpass' ? v.fil.q : 20 * Math.log10(v.fil.q);
+    setPath(b.frequency, v.fil.f, s); b.connect(tail); tail = b;
+  }
+  const envGain = (amp, tau) => {
+    const g = ctx.createGain(), pk = v.g * amp;
+    g.gain.setValueAtTime(0, s); g.gain.linearRampToValueAtTime(pk, s + En.a);
+    g.gain.setValueAtTime(pk, s + En.a + En.h); g.gain.setTargetAtTime(0, s + En.a + En.h, Math.max(tau, 1e-4));
+    g.connect(tail); return g;
+  };
+  if (v.k === 'noise') {
+    const src = ctx.createBufferSource(); src.buffer = N.noise; src.loop = true;
+    src.connect(envGain(1, En.tau)); src.start(s, Math.random() * 2.5); src.stop(e + .02);
+  } else {
+    let vib = null;
+    if (v.vib) { const lfo = ctx.createOscillator(); lfo.frequency.value = v.vib.rate; vib = ctx.createGain(); vib.gain.value = v.vib.cents; lfo.connect(vib); lfo.start(s); lfo.stop(e + .05); }
+    for (const [r, a, ds] of v.parts) {
+      if ((typeof v.f === 'number' ? v.f : v.f[0][1]) * r > nyq() - 100) continue;
+      const o = ctx.createOscillator(); setPath(o.frequency, v.f, s, r);
+      if (vib) vib.connect(o.detune);
+      o.connect(envGain(a, En.tau * ds)); o.start(s); o.stop(e + .02);
+    }
+  }
+}
+const playVoices = (vs, t0, dest) => { for (const v of vs) playVoice(v, t0, typeof dest === 'function' ? dest(v) : dest); };
+function playBuffer(buf, t0, dest, gain = 1) { const s = ctx.createBufferSource(); s.buffer = buf; const g = ctx.createGain(); g.gain.value = gain; s.connect(g); g.connect(dest); s.start(t0); }
+
+/* ---------- scope ---------- */
+function drawScope() {
+  const c = $('#scope'), g = c.getContext('2d'), buf = new Float32Array(N.an.fftSize);
+  const col = getComputedStyle(document.documentElement).getPropertyValue('--moon').trim() || '#dcd6c6';
+  (function loop() {
+    N.an.getFloatTimeDomainData(buf); g.clearRect(0, 0, c.width, c.height);
+    g.strokeStyle = col; g.globalAlpha = .7; g.lineWidth = 1.5; g.beginPath();
+    for (let i = 0; i < c.width; i++) { const y = c.height / 2 - buf[Math.floor(i * buf.length / c.width)] * c.height * .9; i ? g.lineTo(i, y) : g.moveTo(i, y); }
+    g.stroke(); requestAnimationFrame(loop);
+  })();
+}
+
+/* ---------- the hook ---------- */
+const pad = $('#pad'), readout = $('#readout');
+let isDown = false, downAt = 0;
+function hz(vs) { const b = vs.find(v => v.k === 'tone' && v.bus !== 'sub'); return b ? (typeof b.f === 'number' ? b.f : b.f[0][1]) : 0; }
+function relayAt(vs) { const r = vs.filter(v => v.k === 'noise'); return r.length > 1 ? r[r.length - 2].t : 0; }
+function padDown() {
+  if (isDown) return; isDown = true; audio();
+  const vs = E.buildCue('paddle_down', P('paddle_down'), (Math.random() * 2 ** 32) >>> 0, 1);
+  playVoices(vs, ctx.currentTime, N.pad);
+  pad.classList.add('down'); downAt = performance.now();
+  readout.textContent = `down · body ${hz(vs).toFixed(1)} Hz · relay +${Math.round(relayAt(vs) * 1000)} ms`;
+}
+function padUp() {
+  if (!isDown) return; isDown = false; audio();
+  const vs = E.buildCue('paddle_up', P('paddle_up'), (Math.random() * 2 ** 32) >>> 0, 1);
+  playVoices(vs, ctx.currentTime, N.pad);
+  pad.classList.remove('down');
+  readout.textContent = `up · held ${((performance.now() - downAt) / 1000).toFixed(2)} s · body ${hz(vs).toFixed(1)} Hz`;
+}
+pad.addEventListener('pointerdown', e => { if (e.button !== 0) return; e.preventDefault(); try { pad.setPointerCapture(e.pointerId); } catch (x) {} padDown(); });
+pad.addEventListener('pointerup', padUp); pad.addEventListener('pointercancel', padUp); pad.addEventListener('lostpointercapture', padUp);
+pad.addEventListener('contextmenu', e => e.preventDefault());
+const typing = e => e.target.tagName === 'TEXTAREA';
+document.addEventListener('keydown', e => { if (e.code !== 'Space' || typing(e)) return; e.preventDefault(); if (!e.repeat) padDown(); });
+document.addEventListener('keyup', e => { if (e.code !== 'Space' || typing(e)) return; e.preventDefault(); padUp(); });
+window.addEventListener('blur', padUp);
+
+/* ---------- cue cards ---------- */
+const PLAY = '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z"/></svg>', STOP = '<svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>';
+const SL = [['pitch', 'pitch', -12, 12, 1, v => (v > 0 ? '+' : '') + v + ' st'], ['len', 'length', .5, 2, .05, v => '×' + (+v).toFixed(2)], ['bright', 'brightness', .3, 1.6, .05, v => (+v).toFixed(2)], ['level', 'level', -30, 6, 1, v => (v > 0 ? '+' : '') + v + ' dB']];
+const flo = Math.log(80), fhi = Math.log(8000), xpos = f => ((Math.log(f) - flo) / (fhi - flo) * 100).toFixed(2);
+function bandHTML(vs) {
+  const dots = [];
+  for (const v of vs) {
+    if (v.k === 'tone') { const f0 = typeof v.f === 'number' ? v.f : v.f[0][1]; for (const [r, a] of v.parts) if (a >= .1 && f0 * r < 8000 && f0 * r > 80) dots.push(['', f0 * r]); }
+    else { const fc = typeof v.fil.f === 'number' ? v.fil.f : Math.max(...v.fil.f.map(x => x[1])); if (fc < 8000 && fc > 80) dots.push(['n', fc]); }
+  }
+  const seen = new Set();
+  return `<div class="pass" style="left:${xpos(300)}%;right:${(100 - xpos(3400)).toFixed(2)}%"></div>` + dots.filter(([c, f]) => { const k = c + Math.round(f / 15); if (seen.has(k)) return false; seen.add(k); return true; })
+    .map(([c, f]) => `<i class="${c}${f < 300 || f > 3400 ? ' out' : ''}" style="left:${xpos(f)}%" title="${Math.round(f)} Hz"></i>`).join('');
+}
+const cuesEl = $('#cues'), playing = {};
+function renderCard(id) {
+  const p = P(id), vs = E.buildCue(id, p), el = document.getElementById('cue-' + id), L = E.length(vs);
+  el.querySelector('.dur').textContent = L >= 2 ? L.toFixed(1) + ' s' : Math.round(L * 1000) + ' ms';
+  el.querySelector('.band').innerHTML = bandHTML(vs);
+  for (const [k, , , , , fmt] of SL) { el.querySelector(`[data-k="${k}"]`).value = p[k]; el.querySelector(`output[data-k="${k}"]`).textContent = fmt(p[k]); }
+  el.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === p.variant)));
+}
+function playCard(id) {
+  const btn = document.querySelector(`#cue-${id} .play`); audio();
+  if (playing[id]) { playing[id].stop(); return; }
+  const g = ctx.createGain(); g.connect(N.sfx);
+  const jit = E.CUES[id].jitter, vs = E.buildCue(id, P(id), jit ? (Math.random() * 2 ** 32) >>> 0 : undefined, jit ? 1 : 0);
+  playVoices(vs, ctx.currentTime + .02, g);
+  btn.classList.add('on'); btn.innerHTML = STOP;
+  const done = () => { clearTimeout(timer); btn.classList.remove('on'); btn.innerHTML = PLAY; delete playing[id]; setTimeout(() => g.disconnect(), 400); };
+  const timer = setTimeout(done, E.length(vs) * 1000 + 80);
+  playing[id] = { stop: () => { g.gain.setTargetAtTime(0, ctx.currentTime, .05); done(); } };
+}
+for (const id of E.ORDER) {
+  const c = E.CUES[id], el = document.createElement('article'); el.className = 'cue'; el.id = 'cue-' + id;
+  el.innerHTML = `<div class="cue-top"><button class="play" aria-label="Play ${c.name}">${PLAY}</button>
+    <div class="cue-title"><h3>${c.name}</h3><span class="when">${c.when}</span></div><span class="dur"></span></div>
+    <p class="cue-desc">${c.desc}</p>
+    <div class="cue-meta"><div class="seg" role="group" aria-label="Variant">${c.vars.map((t, i) => `<button data-v="${'AB'[i]}">${'AB'[i]} · ${t}</button>`).join('')}</div><button class="reset">reset</button></div>
+    <div class="sliders">${SL.map(([k, lbl, mn, mx, st]) => `<label for="s-${id}-${k}">${lbl}</label><input type="range" id="s-${id}-${k}" data-k="${k}" min="${mn}" max="${mx}" step="${st}"><output data-k="${k}"></output>`).join('')}</div>
+    <div><div class="band"></div><div class="bandlbl"><span>80 Hz</span><span>300</span><span>3400</span><span>8 kHz</span></div></div>`;
+  cuesEl.appendChild(el);
+  el.querySelector('.play').addEventListener('click', () => playCard(id));
+  el.querySelectorAll('input[type=range]').forEach(inp => inp.addEventListener('input', () => { state[id] = Object.assign({}, state[id], { [inp.dataset.k]: +inp.value }); save(); renderCard(id); refreshJSON(); }));
+  el.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => { state[id] = Object.assign({}, state[id], { variant: b.dataset.v }); save(); renderCard(id); refreshJSON(); if (playing[id]) playing[id].stop(); playCard(id); }));
+  el.querySelector('.reset').addEventListener('click', () => { delete state[id]; save(); renderCard(id); refreshJSON(); });
+  renderCard(id);
+}
+
+/* ---------- the open line ---------- */
+const PRESETS = {
+  lead: { name: 'lifting the handset', mix: { hiss: 1, crackle: .3, hum: .8, sub: .5, breath: 0, sweep: .3, melody: 0, crosstalk: 0 }, db: 0 },
+  void: { name: 'the void', mix: { hiss: .8, crackle: .4, hum: 1, sub: .6, breath: 0, sweep: 1, melody: .8, crosstalk: .6 }, db: 0 },
+  keeper: { name: 'the keeper is listening', old: true, mix: E.KEEPER, db: 0 },
+  reply: { name: 'under a message', mix: { hiss: .6, crackle: 0, hum: .4, sub: .3, breath: 0, sweep: 0, melody: 0, crosstalk: 0 }, db: -10 },
+  parked: { name: 'left off the hook', mix: { hiss: .8, crackle: .5, hum: .5, sub: .3, breath: 0, sweep: .25, melody: 0, crosstalk: .3 }, db: -14 },
+};
+const sc = { preset: 'void', on: Object.fromEntries(LAYERS.map(L => [L.id, true])), level: 0, density: 1, pitch: 0, bright: 1 };
+const layerGain = id => (sc.on[id] ? 1 : 0) * (PRESETS[sc.preset].mix[id] || 0);
+const scapeLevel = () => 10 ** ((sc.level + PRESETS[sc.preset].db) / 20);
+let running = false, nextChunk = 0, scTimer = 0;
+function applyScape() {
+  if (!ctx) return; const t = ctx.currentTime;
+  for (const L of LAYERS) N.bus[L.id].gain.setTargetAtTime(layerGain(L.id), t, .6);
+  if (running) N.scape.gain.setTargetAtTime(scapeLevel(), t, .6);
+}
+const presEl = $('#presets'), layEl = $('#layers');
+for (const [k, pr] of Object.entries(PRESETS)) { const b = document.createElement('button'); b.className = 'chip preset'; b.textContent = pr.name; b.dataset.k = k; b.addEventListener('click', () => { sc.preset = k; paintScape(); applyScape(); }); presEl.appendChild(b); }
+for (const L of LAYERS) { const b = document.createElement('button'); b.className = 'chip'; b.innerHTML = `${L.name} <small>${L.note}</small>`; b.dataset.k = L.id; b.addEventListener('click', () => { sc.on[L.id] = !sc.on[L.id]; paintScape(); applyScape(); }); layEl.appendChild(b); }
+function paintScape() { presEl.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.k === sc.preset))); layEl.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(sc.on[b.dataset.k]))); }
+paintScape();
+const SSL = [['level', 'level', -24, 6, 1, v => (v > 0 ? '+' : '') + v + ' dB'], ['density', 'far notes', 0, 3, .1, v => (+v).toFixed(1)], ['pitch', 'pitch', -5, 5, 1, v => (v > 0 ? '+' : '') + v + ' st'], ['bright', 'brightness', .4, 1.6, .05, v => (+v).toFixed(2)]];
+$('#scapesliders').innerHTML = SSL.map(([k, l, mn, mx, st]) => `<label for="sc-${k}">${l}</label><input type="range" id="sc-${k}" data-k="${k}" min="${mn}" max="${mx}" step="${st}" value="${sc[k]}"><output data-k="${k}"></output>`).join('');
+$('#scapesliders').querySelectorAll('input').forEach(inp => { const fmt = SSL.find(s => s[0] === inp.dataset.k)[5], out = inp.nextElementSibling; out.textContent = fmt(inp.value); inp.addEventListener('input', () => { sc[inp.dataset.k] = +inp.value; out.textContent = fmt(inp.value); applyScape(); }); });
+const CH = 10, OV = 3;
+function scapeTick() {
+  if (!running) return;
+  while (nextChunk < ctx.currentTime + 4) {
+    const all = Object.fromEntries(LAYERS.map(L => [L.id, 1]));
+    const raw = E.scape(CH, all, E.rngOf((Math.random() * 2 ** 32) >>> 0), { a: OV, rel: OV, density: sc.density, old: !!PRESETS[sc.preset].old });
+    playVoices(E.xform(raw, { pitch: sc.pitch, len: 1, bright: sc.bright, level: 0 }), nextChunk, v => N.bus[v.bus] || N.bus.hiss);
+    nextChunk += CH - OV;
+  }
+  scTimer = setTimeout(scapeTick, 1000);
+}
+$('#scapego').addEventListener('click', () => {
+  audio(); const t = ctx.currentTime;
+  if (!running) { running = true; nextChunk = t + .05; N.scape.gain.cancelScheduledValues(t); N.scape.gain.setValueAtTime(0, t); N.scape.gain.linearRampToValueAtTime(scapeLevel(), t + 3); scapeTick(); }
+  $('#scapego').textContent = 'the line is open';
+});
+function scapeStop() { if (!ctx) return; running = false; clearTimeout(scTimer); N.scape.gain.cancelScheduledValues(ctx.currentTime); N.scape.gain.setTargetAtTime(0, ctx.currentTime, .8); $('#scapego').textContent = 'open the line'; }
+$('#scapestop').addEventListener('click', scapeStop);
+
+/* ---------- a whole call ---------- */
+const call = { outcome: 'success', returns: 'reply', holds: 'no', world: 'A' };
+const PROMPTS = { intro: 'prompts/intro.wav', outro: 'prompts/outro.wav', hold_hint: 'prompts/hold_hint.wav' };
+const PLEN = { intro: 33.3, outro: 17.64, hold_hint: 3.7 };
+const pbuf = {};
+async function loadPrompts() {
+  await Promise.all(Object.keys(PROMPTS).map(async k => {
+    if (pbuf[k] !== undefined) return;
+    try { const r = await fetch(PROMPTS[k]); if (!r.ok) throw new Error(r.status); pbuf[k] = await ctx.decodeAudioData(await r.arrayBuffer()); }
+    catch (e) { pbuf[k] = null; }
+  }));
+  const missing = Object.keys(PROMPTS).filter(k => !pbuf[k]);
+  $('#promptnote').textContent = missing.length ? `Couldn't load ${missing.join(', ')}.wav from prompts/, so a murmur stands in.` : '';
+}
+function segToggle(sel, key) { $(sel).querySelectorAll('button').forEach(b => b.addEventListener('click', () => { call[key] = b.dataset.v; $(sel).querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); paintTimeline(); })); }
+segToggle('#outcome', 'outcome'); segToggle('#returns', 'returns'); segToggle('#holds', 'holds'); segToggle('#world', 'world');
+function steps() {
+  const S = []; let t = 0;
+  const add = (what, tag, dur, fn, kind) => { S.push({ at: t, what, tag, fn, kind }); t += dur; };
+  const W = id => ['lead_in', 'intro_bed', 'void_wait', 'success', 'error', 'reply_arrives', 'echo', 'reply_bed', 'hang_up'].includes(id) ? call.world : P(id).variant;
+  const pp = (id, over) => Object.assign({}, P(id), { variant: W(id) }, over || {});
+  const cue = (id, over) => (t0, out) => { const jit = E.CUES[id].jitter; playVoices(E.buildCue(id, pp(id, over), jit ? (Math.random() * 2 ** 32) >>> 0 : undefined, jit ? 1 : 0), t0, out); };
+  const both = (...fs) => (t0, out) => fs.forEach(f => f(t0, out));
+  const at = (dt, f) => (t0, out) => f(t0 + dt, out);
+  const stand = (d, g) => (t0, out) => playVoices(E.voiceLike(0, d, g, E.rngOf((Math.random() * 2 ** 32) >>> 0), { a: .3, rel: .4 }), t0, out);
+  const prompt = k => (t0, out) => pbuf[k] ? playBuffer(pbuf[k], t0, out) : stand(PLEN[k], .05)(t0, out);
+  const plen = k => pbuf[k] ? pbuf[k].duration : PLEN[k];
+  add('picks up the handset', 'hook up', .15, cue('paddle_up'));
+  add('the line opens', 'lead_in', 3, cue('lead_in'));
+  add('intro, in Kesh\'s voice', 'voice', plen('intro') + .4, both(prompt('intro'), cue('intro_bed', { len: (plen('intro') + .4) / 36 })), 'voice');
+  if (call.holds === 'yes') {
+    add('holds the paddle down and keeps talking', 'hook down', 1.6, both(cue('paddle_down'), stand(1.5, .05)));
+    add('a soft knock', 'hold_hint', .9, cue('hold_hint'));
+    add('"release the paddle to start speaking"', 'voice', plen('hold_hint') + .3, prompt('hold_hint'), 'voice');
+    add('lets go', 'hook up', .5, cue('paddle_up'));
+  }
+  add('the tone', 'speak_now', .6, cue('speak_now'));
+  add('the visitor speaks (stand-in, 6 s)', 'stand-in', 6.2, both(stand(6, .06), cue('recording', { len: .62 })), 'stand');
+  add('presses the paddle to send', 'hook', .35, both(cue('paddle_down'), at(.22, cue('paddle_up'))));
+  add('sent', 'sent', 1.3, cue('sent'));
+  add('waiting in the void', 'void_wait', E.length(E.buildCue('void_wait', pp('void_wait'))) - .2, cue('void_wait'));
+  if (call.outcome === 'success') {
+    add('received', 'success', 2.2, cue('success'));
+    add('outro, in Kesh\'s voice', 'voice', plen('outro') + .6, prompt('outro'), 'voice');
+  } else add('lost', 'error', 2.4, cue('error'));
+  const rep = call.returns === 'reply';
+  add(rep ? 'a stranger comes down the line' : 'only an echo comes back', rep ? 'reply_arrives' : 'echo', rep ? 2.6 : 1.8, cue(rep ? 'reply_arrives' : 'echo'));
+  add(rep ? 'someone else\'s message (stand-in, 6 s)' : 'your own message, fading (stand-in, 6 s)', 'stand-in', 6.6,
+    both(rep ? stand(6, .055) : (t0, o) => [0, 1.6, 3.2].forEach((d, i) => playVoices(E.xform(E.voiceLike(0, 2.6, .055 * .5 ** i, E.rngOf(7), { a: .2, rel: .5 }), { pitch: 0, len: 1, bright: 1 - i * .25, level: 0 }), t0 + d, o)), cue('reply_bed', { len: .33 })), 'stand');
+  add('the tone again: reach out, or hang up', 'speak_now', 1.6, cue('speak_now'));
+  add('hangs up', 'hang_up', 2.2, cue('hang_up'));
+  return { S, total: t };
+}
+const tl = $('#timeline'); let callTimers = [], callRaf = 0;
+function paintTimeline() {
+  const { S } = steps();
+  tl.innerHTML = S.map(s => `<li><span class="at">${s.at.toFixed(1)} s</span><span class="what">${s.what}</span><span class="tag${s.kind ? ' ' + s.kind : ''}">${s.tag}</span></li>`).join('');
+}
+paintTimeline();
+function stopCall() { callTimers.forEach(clearTimeout); callTimers = []; cancelAnimationFrame(callRaf); stopSfx(); tl.querySelectorAll('li').forEach(li => li.className = ''); }
+$('#playcall').addEventListener('click', async () => {
+  audio(); stopCall();
+  $('#playcall').textContent = 'loading the voice…';
+  await loadPrompts();
+  $('#playcall').textContent = 'play the call';
+  paintTimeline();
+  const { S, total } = steps(), t0 = ctx.currentTime + .15, lis = [...tl.children];
+  S.forEach((s, i) => { s.fn(t0 + s.at, N.sfx); callTimers.push(setTimeout(() => lis.forEach((li, j) => li.className = j < i ? 'done' : j === i ? 'now' : ''), (s.at + .15) * 1000)); });
+  callTimers.push(setTimeout(() => lis.forEach(li => li.className = 'done'), (total + .15) * 1000));
+  const start = performance.now();
+  (function tick() { const el = (performance.now() - start) / 1000; $('#calltime').textContent = `${Math.min(el, total).toFixed(1)} s of ${total.toFixed(1)} s`; if (el < total) callRaf = requestAnimationFrame(tick); })();
+});
+$('#stopcall').addEventListener('click', stopCall);
+
+/* ---------- bar ---------- */
+$('#earpiece').addEventListener('change', e => { if (!ctx) return; const t = ctx.currentTime, on = e.target.checked; N.wet.gain.setTargetAtTime(on ? 1 : 0, t, .03); N.dry.gain.setTargetAtTime(on ? 0 : 1, t, .03); });
+$('#vol').addEventListener('input', e => { if (ctx) N.vol.gain.setTargetAtTime(+e.target.value, ctx.currentTime, .02); });
+$('#stopall').addEventListener('click', () => { stopCall(); scapeStop(); Object.values(playing).forEach(p => p.stop()); });
+
+/* ---------- export ---------- */
+const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1800); };
+function refreshJSON() { $('#json').value = JSON.stringify(E.exportAll(state), null, 1); }
+refreshJSON();
+$('#copy').addEventListener('click', () => {
+  const ta = $('#json'), txt = ta.value;
+  const fallback = () => { ta.focus(); ta.select(); toast('Selected. Press Ctrl+C or Cmd+C to copy'); };
+  try { navigator.clipboard.writeText(txt).then(() => toast('Copied ' + Math.round(txt.length / 1024) + ' KB of cue JSON'), fallback); } catch (e) { fallback(); }
+});
+$('#resetall').addEventListener('click', () => { state = {}; save(); E.ORDER.forEach(renderCard); refreshJSON(); toast('Every cue is back to its default'); });
+
+/* ---------- notes ---------- */
+const FINDS = [
+  ['A satisfying click is a sharp transient, a short body and almost no tail, usually 30 to 150 ms.', 'The hook is a 2 ms bakelite impact over damped body modes (G4 with partials at about 610 and 950 Hz) that die away in 16 ms. It is finished by 110 ms, with no reverb.', [['Bugnet: making UI sounds satisfying', 'https://bugnet.io/blog/how-to-make-ui-sounds-satisfying'], ['Violet Recording: designing UI sounds', 'https://violetrecording.com/how-to-design-ui-sounds/']]],
+  ['In car-door studies, closing sounds heard as heavy and powerful read as quality, and metallic ones as cheap. Sharpness hurts more than loudness, and the latch and ring-down shape the impression.', 'The hook stays low and damped. The metal lever is a 5% garnish that decays in 8 ms. The relay lands as its own second event, 9 to 16 ms after the impact, the way a latch follows a door.', [['Petniunas et al., SAE 1999-01-1681', 'https://saemobilus.sae.org/content/1999-01-1681'], ['Champagne and Amman, SAE 951370', 'https://saemobilus.sae.org/content/951370'], ['Evoked quality of car door sounds', 'https://hal.archives-ouvertes.fr/hal-01005551']]],
+  ['"Thock" is energy below about 500 Hz with damped highs; "clack" is above 2 kHz. Damped highs are what people describe as deep and satisfying.', 'Down is the thock: a heavy body, a low thump for headphones and a muted 1.6 kHz impact. Up is lighter and higher: a click, a small lifting body, a faint spring.', [['Attack Shark: acoustics guide', 'https://attackshark.com/blogs/knowledges/sound-testing-open-mic-gaming-setup-acoustics-guide'], ['DEV: what makes a keyboard thocky', 'https://dev.to/mysticcoder/what-makes-a-keyboard-sound-thocky-an-acoustic-engineering-breakdown-3gaa']]],
+  ['The same sound played over and over causes fatigue. A few variants, or slight pitch randomisation, fixes it.', 'Every press re-rolls the body pitch by ±3%, the impact colour by ±15%, the decay by ±12%, the relay timing by ±30% and the level by ±1 dB. The Pi gets four rendered takes of each to rotate through.', [['Bugnet', 'https://bugnet.io/blog/how-to-make-ui-sounds-satisfying'], ['Toptal: UX sounds guide', 'https://www.toptal.com/designers/ux/ux-sounds-guide']]],
+  ['Sound and touch fuse when audio arrives within roughly 25 to 50 ms of the press; button feel survives audio latency up to about 70 ms.', 'Both hook sounds peak within 1 ms and carry most of their energy in the first 30 ms, so a GPIO edge and a short ALSA buffer still feel like one event.', [['Altinsoy 2003', 'https://tu-dresden.de/ing/elektrotechnik/ias/aha/ressourcen/dateien/professur/publikationen/Altinsoy2003_-_Perceptual_aspects_of_auditory-tactile_asynchrony.pdf'], ['arXiv 2307.05451', 'https://arxiv.org/html/2307.05451v1']]],
+  ['Phone networks insert comfort noise in pauses because true silence makes callers think the line has dropped. Sidetone reassures you that the handset is alive.', 'The void is never dead air (one of Kesh\'s own open questions): faint hiss sits under recording, waiting and replies. When a message is lost, the line itself drops out for a moment, which says "it didn\'t go through" without a buzzer.', [['Comfort noise', 'https://en.wikipedia.org/wiki/Comfort_noise'], ['Sidetone', 'https://en.wikipedia.org/wiki/Sidetone']]],
+  ['Hiss, hum and crackle give a recording a physical sense of place and an air of memory. Producers keep them moving rather than flat, roll off the highs, and avoid drowning everything in reverb.', 'Hiss swells slowly and crackle is sparse and random, darker in the keeper. Every tone is lowpassed like an old receiver, and nothing gets reverb: the distance comes from filtering and level.', [['Sweetwater: lo-fi techniques', 'https://www.sweetwater.com/insync/exploring-lo-fi-techniques-to-achieve-warm-nostalgic-sounds/'], ['MusicRadar: ten ways to make lo-fi sounds', 'https://www.musicradar.com/tutorials/music-production-tutorials/dont-bathe-every-sound-in-cathedral-sized-decay-10-ways-to-make-lo-fi-sounds'], ['MusicRadar: adding noise for lo-fi', 'https://www.musicradar.com/how-to/how-to-add-noise-to-get-a-lo-fi-effect']]],
+  ['Aeolian is film music\'s mode of melancholy and longing, carried by its flat third and flat sixth. Dorian is affectively more neutral and versatile.', 'D Dorian is the ground, so it aches without wallowing. B♭, the Aeolian flat sixth, appears only as an option for loss. Melodies are two or three notes, slow, with long decays.', [['Aeolian mode in 21st-century film (Huddersfield)', 'https://pure.hud.ac.uk/en/studentTheses/a-psychoanalytical-profile-of-the-aeolian-mode-and-its-function-i/'], ['Dorian neutrality (Berklee thesis)', 'https://archives.berklee.edu/node/50312/ocr']]],
+  ['Film composers use tonally ambiguous chords for the unknown, and subdominant colour for longing, relief and melancholy.', 'There are no thirds in the harmony: open fifths (D–A) and sus2 only, so nothing declares itself happy or sad. The stranger arrives on a bare fifth, because you don\'t know who they are yet.', [['Integral 36, Patrick (Rochester)', 'https://theory.esm.rochester.edu/integral/36-2023/patrick/'], ['Current Musicology: the subdominant tritone', 'https://journals.library.columbia.edu/index.php/currentmusicology/article/download/7840/4047/15298']]],
+  ['Ascending figures sound happier and falling ones sadder.', 'Nothing rises to celebrate. Received falls by one step onto D, a small settling that is resolved only a little. Lost falls a fourth onto C and stays unresolved.', [['Leiden: mood and ascending tone sequences', 'https://scholarlypublications.universiteitleiden.nl/access/item%3A3134456/download']]],
+  ['Use decorative sound sparingly to avoid fatigue.', 'Beds sit about 20 dB under Kesh\'s voice, and the event cues sit below the voice too. The hook is the only sound that is loud on purpose.', [['Material Design: applying sound to UI', 'https://m2.material.io/design/sound/applying-sound-to-ui.html']]],
+];
+$('#finds').innerHTML = FINDS.map(([f, a, src]) => `<li><p>${f}</p><p class="muted">${a}</p><p class="src">${src.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${t}</a>`).join(' · ')}</p></li>`).join('');
+})();
+</script>

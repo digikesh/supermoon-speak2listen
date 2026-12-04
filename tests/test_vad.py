@@ -35,9 +35,23 @@ class VadTests(unittest.TestCase):
         self.assertGreater(a["last"], 3.5)
         self.assertLessEqual(a["threshold_db"], -48)
 
+    def test_is_talking(self):
+        # syllables: short voiced bursts with gaps, as speech has
+        speech = write_wav(self.d / "sp.wav", [(0.15, -30), (0.1, None)] * 4, noise_db=-70)
+        hum = write_wav(self.d / "hum.wav", [(1.0, -40)], noise_db=-70)    # steady tone
+        quiet = write_wav(self.d / "qt.wav", [(1.0, None)], noise_db=-60)
+        self.assertTrue(vad.is_talking(speech))
+        self.assertFalse(vad.is_talking(hum))
+        self.assertFalse(vad.is_talking(quiet))
+
     def test_short_hello_is_under_one_second(self):
         p = write_wav(self.d / "h.wav", [(1.0, None), (0.5, -20), (1.5, None)])
         self.assertLess(vad.analyze(p)["voiced_s"], 1.0)
+
+    def test_loud_level(self):
+        p = write_wav(self.d / "l.wav", [(1.0, None), (1.0, -30)])
+        # the synthetic "speech" generator measures ~3-4 dB under its nominal level
+        self.assertTrue(-37 < vad.loud_level_db(p) < -28)
 
     def test_window(self):
         p = write_wav(self.d / "w.wav", [(1.0, -20), (2.0, None), (1.0, -20)])

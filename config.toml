@@ -6,13 +6,28 @@
 data_dir = "~/speak2listen-data"   # messages/, raw/, seeds/, tmp/, state/, removed/, assets/
 
 [hook]
+offhook_at_start = "call"  # handset up when the service starts: a call starts at once (intro,
+                           # then the wait for a press). "wait" = idle until a hang-up (old)
 gpio = 17            # BCM number. Physical pin 11. Other switch leg -> GND, physical pin 9.
 debounce_ms = 20
 pickup_ms = 80       # released this long = handset lifted
 min_tap_ms = 40      # shorter presses are ignored as noise
-hangup_ms = 1200     # held this long = hung up (fires while still held); shorter = send tap
+hangup_ms = 1200     # shorter = send tap. Held this long = a HOLD: while a note records,
+                     # "release the paddle" plays and letting go sends the note
+reset_ms = 5000      # held this long = hang-up / reset, anywhere (0 = old: hang-up at hangup_ms)
 tap_confirm_ms = 350 # a tap only counts once the switch stays released this long
+hangup_settle_ms = 400 # ...and a hang-up only once the switch has stayed down this long without
+                     # a break (rapid repeated taps are one tap, never a hang-up)
 poll_ms = 5
+# paddle spam (docs/design.md 3.3): pumping the paddle does nothing
+spam_presses = 4     # this many quick presses in a row (each within tap_confirm_ms of the
+                     # last) = spam: no send tap at all. 0 = off (a burst is one tap)
+tap_quiet_ms = 800   # a press only counts as a tap if the paddle rested this long since the
+                     # previous press was released (0 = off)
+min_take_ms = 1000   # a send tap only counts if its press starts this long after the
+                     # "speak now" tone (a press straight after it would send nothing)
+thock_min_gap_ms = 60  # thocks are never closer together than this...
+thock_max_overlap = 3  # ...and never more than this many sound at once
 
 [audio]
 capture_device = "auto"    # e.g. "plughw:CARD=Device,DEV=0"; "auto" = first USB card
@@ -20,17 +35,66 @@ playback_device = "auto"
 record_rate = 48000
 store_rate = 24000
 postroll_ms = 250          # keep recording this long after a send tap
+# earpiece EQ, applied to EVERYTHING played (cheap handset at full volume): 0 = off
+# tuned by ear by Kesh on the real headset, 20261201 (tools/eq-tuner.html)
+out_highpass_hz = 180      # nothing useful below this on a tiny earpiece, only distortion
+out_lowpass_hz = 0         # steep FIR high cut, 80 dB down above (0 = off)
+out_dip_hz = 1625          # wide cut through the harsh mids...
+out_dip_q = 0.3            # (width: higher = narrower)
+out_dip_db = -8.0          # ...dipped by this much
+out_body_hz = 1530         # second, narrower cut on the same area
+out_body_q = 1.0
+out_body_db = -3.5
+# one always-open output stream, mixed in its own process (s2l/mixer.py): no dead air
+# between sounds, sounds can overlap, the paddle thock lands ~60 ms after the press
+mixer = true
+mixer_buffer = 256         # sox buffer (bytes): ALSA buffer ~43 ms. Raise if it crackles
+mixer_lead_ms = 20         # audio queued ahead of the device
+# tune these by ear with tools/eq-tuner.html (headset on the PC), paste its output here
 
 [message]
 min_voiced_s = 1.0         # (D2) below this a take is invalid: not stored, echo only
-max_s = 60                 # (D3) auto-send at this length
+min_length_s = 0.0         # 0 = no length rule: a short comment ("I love you") is a note.
+                           # What counts is speech (min_speech_s), not seconds on the clock
+max_s = 540                # hard cap: still talking after 9 min -> the chime, sent
 pad_before_s = 0.4         # edge-trim padding; nothing inside a message is ever cut
 pad_after_s = 0.7
-target_rms_db = -20.0      # loudness of voiced frames after processing
+target_rms_db = -16.0      # loudness of voiced frames after processing (loud: earpiece at 100 %)
 peak_ceiling_db = -1.0
+highpass_hz = 200          # phone band: cuts rumble / breath "wind" below the voice
+lowpass_hz = 4000
+noise_reduction = 0.15     # light sox noisered, 0 = off, capped at 0.3. Needs a room-tone
+                           # profile: run `s2l-levels calibrate` (silence, never speech)
+level = true               # phrase leveler: every phrase (shout or whisper) to target_rms_db
+level_max_gain_db = 24.0   # most the leveler lifts a soft phrase (was 30: soft takes came back as loud
+                           # as speech, with their noise dragged up; 20261201)
+level_window_s = 1.0       # how fast the level follows the voice (shorter = tighter, pumpier)
+vad_min_db = -66.0         # lowest voice threshold on a DENOISED take (whispers). Raw: -55
+speech_check = true        # a take must ALSO contain a human voice by the Silero speech model
+                           # (fans, music, handset knocks pass the level check; not this one)
+speech_threshold = 0.5     # Silero speech probability per 32 ms that counts as speech
+min_speech_s = 0.5         # less speech than this: discarded unheard (not kept)
+max_pause_s = 3.0          # pauses between words longer than this are shortened (0 = off)
+pause_keep_s = 0.75        # ...to this much after the last word + this much before the next
+comment_max_s = 6.0        # up to this much speech: a "comment" (logged/shown, kept like any note)
+long_min_s = 60.0          # this much speech or more: a "conversation"
+end_silence_s = 8.0        # spoke, then quiet this long without pressing -> the chime, sent
+no_voice_s = 30.0          # no voice at all this long after the tone -> discarded
 
 [void]
-reply_probability = 0.5    # (D1)
+pickup_lead_s = 3.0        # after lifting: void fades in this long before the greeting (0 = off)
+# paddle held down like push-to-talk during or just after the intro:
+# play "release the paddle to start speaking" instead of hanging up
+hold_window_before_s = 3.0 # press may start this long before the intro ends...
+hold_window_after_s = 5.0  # ...or this long after
+hold_listen_s = 1.0        # mic listen once the hold reads as a hang-up (talking -> hint)
+hold_release_timeout_s = 12.0  # after the hint, no release this long = real hang-up
+voices_after_s = 7.0       # waiting for a press: after this long, strangers' voices drift in, again
+                           # every this-long after each (0 = a silent wait, silence_note)
+first_needs_press = true   # the first note waits for a paddle press too (time to think)
+hold_through_intro = true  # paddle held during the intro: intro plays on, then the hint
+hold_needs_talking = false # true = only hint if the mic hears talking (old rule)
+reply_probability = 1.0    # every sent note gets a stranger's note back (was 0.5, D1)
 wait_min_s = 4.0           # (D9)
 wait_max_s = 8.0
 bed_level_db = -18.0       # ambience under replies/echoes
@@ -38,11 +102,98 @@ wait_level_db = -10.0      # ambience during the wait
 idle_park_s = 180          # off-hook with no valid message this long -> quiet bed until hang-up
 fresh_exclude_s = 900      # (D12) visitor messages younger than this are held back
 recent_exclude = 3         # (D12) ...and so are the N newest visitor messages
+worker_max_wait_s = 90.0   # processing still not done this long after the send: move on ("lost")
+# spoken nudges (docs/voice-lines.md): each plays ONLY if its recording exists in prompts/
+note_wait_s = 15.0         # between notes: no paddle press this long -> silence_note (once; 0 = off)
+silence_nudge_s = 15.0     # nudge_silence: nobody has spoken this long after the tone (0 = off)
+silence_nudge_db = -55.0   # ...where "spoken" = voice band (300-3400 Hz) above this level
+silence_voiced_s = 0.3     # ...for at least this long in total (less = silence)
+park_nudge_every_s = 45.0  # nudge_parked: on parking, then repeated this often (0 = once only)
+long_press_s = 2.0         # nudge_press: paddle let go within this long after a hang-up that
+                           # fired during a recording = a long press, not a hang-up
+
+# ---- the whole sound (s2l/soundscape.py), rebuilt at start-up when anything here changes ----
+[mix]
+# loudness of each role AS HEARD (through the earpiece EQ above), dBFS: every sound is
+# measured and gain-matched to its role, so nothing jumps
+voice_db = -21.9           # Kesh's prompts (90 % of -21, Kesh 20261201)
+cue_db = -28.0             # event cues: the tone, sent, received, lost, a stranger, hang-up
+bed_db = -37.0             # the void on its own: lead-in, waiting
+under_db = -41.0           # beds under a voice (intro, messages)
+park_db = -43.0            # handset left off
+peak_db = -1.0             # nothing peaks above this (limiter)
+ambience_db = -40.0        # the open line under everything: never silent between sounds
+ambience_rec_db = -50.0    # ...further back while the visitor speaks (it reaches the mic)
+ambience_duck_db = -8.0    # ...and dips this much under every voice
+paddle_db = -22.0          # the thock on every paddle press (release 3 dB softer)
+message_db = -25.0         # a visitor's note: a little under the intro (tuned 20261202, see design 3.4)
+message_max_db = -23.0     # ...and NEVER louder than this, any 0.4 s of it (a hard ceiling)
+echo_db = -24.0            # your echo: a touch under a reply...
+echo_fade_db = -14.0       # ...and dying away, this far down by its last moment
+
+[scape]
+# the live generative line under everything (s2l/scape.py, after the AHG engine):
+# core layers never stop, guests take turns (far notes / twigs + crows / growls / crosstalk)
+bed_db = -43.0             # the keeper's hiss and hum, breathing
+drone_db = -47.0           # the drone: each partial on its own loop length, the root moves
+note_db = -45.0            # far Dorian notes
+growl_db = -44.0           # a low growl from somewhere far off
+twig_db = -42.0            # snapping twigs
+crow_db = -45.0            # muffled crows
+murmur_db = -48.0          # crosstalk from another line
+crackle_db = -47.0
+relay_db = -46.0
+
+[party]
+# The stranger's note as a party line, after the AHG soundscape: the lead note speaks and
+# phrases (2-8 s) cut from up to `others` other notes join in. Earpiece is mono, so the
+# AHG's left/right spread becomes distance: the others are softer, darker, more reverb.
+on = true
+others = 2                 # other notes to cut phrases from
+size_weights = [2, 5, 3]   # how often a round has 1, 2, 3 voices (relative)
+shape_weights = [3, 4, 2]  # how often they join together, answer, relay (relative)
+offset_min_s = 0.3         # together: the next voice joins this long after, min...
+offset_max_s = 1.6         # ...max
+gain_db = -1.4             # other voices vs the lead (AHG party.gain 0.85)
+interject = 0.2            # chance someone outside the round butts in
+far_lowpass_hz = 2800      # how dark the further voices are
+
+[voice]
+# the ethereal layer on every voice (stored messages stay dry; this is added at playback)
+highpass_hz = 140
+lowpass_hz = 5500
+glue = true                # soft 2:1 compression above -24 dBFS: evens the phrases out
+shimmer = 0.25             # faint chorus double, as if from far away (0 = off)
+reverb = 38                # reverberance % (0 = dry)
+echo_reverb = 65           # your echo comes back from further away
+reverb_damping = 60        # % high-frequency damping in the tail (darker = higher)
+room = 70                  # room size %
+reverb_predelay_ms = 28    # gap before the tail: keeps the words clear
+reverb_wet_db = -7.0       # how far the room sits behind the voice
+tail_s = 1.2
+
+[sound]
+enabled = true             # false = the old plain assets, no levelling or effects
+cues = true                # the sound-design cues (sounddesign/wav)
+variant = "keeper"         # "keeper" (B: the old patient keeper) or "line" (A: plain line)
+# per cue: overrides = { hang_up = "line", success = "line" }
+tones = "drone"            # "drone": deep, droney tones (synthesised); "design": the sound-design beeps
+paddles = true             # low woody thocks on every press and release
+ambience = true            # the living line: hiss, a breathing drone, far notes, crackle, crosstalk
+ambience_s = 180           # length of the (seamless) ambience loop
 
 [storage]
 min_free_mb = 2048         # (D7) below this, new messages are not stored
 max_messages = 5000
 raw_max_mb = 4096          # raw takes beyond this are deleted oldest-first
+message_format = "ogg"     # the pool: Ogg Vorbis (~6x smaller than WAV); "flac" lossless, "wav" none
+raw_format = "opus"        # raw mic takes, kept for re-processing: Opus 32 kbps (~20x smaller)
+keep_raw = true            # false: raw takes are deleted once processed
+
+[status]
+enabled = true             # read-only monitor page: http://<pi>:8080/ (numbers + log, no audio)
+host = "0.0.0.0"
+port = 8080
 
 [light]
 enabled = false            # set true once the MOSFET + strip are wired
