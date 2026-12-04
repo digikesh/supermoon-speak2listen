@@ -10,7 +10,7 @@ BLOCK = 256
 
 
 def cfg(coupling_db=-30.0, **kw):
-    e = {"coupling_db": coupling_db}
+    e = {"coupling_db": coupling_db, "void": False}   # the plain copy; Void tests below
     e.update(kw)
     return {"echo": e, "hook": {"close_db": -38.0}}
 
@@ -124,6 +124,60 @@ class EchoTests(unittest.TestCase):
         self.assertTrue(e.tripped)
         self.assertLessEqual(db(out[:int(4 * RATE)]), -28.0 + 0.5)   # ceiling held
         self.assertEqual(np.abs(out[-BLOCK * 10:]).max(), 0.0)       # muted now
+
+
+
+class VoidTests(unittest.TestCase):
+    """The void: repeats and a tail, by partitioned FFT convolution."""
+
+    def test_convolver_matches_plain_convolution(self):
+        rng = np.random.default_rng(3)
+        ir = rng.standard_normal(5000).astype(np.float32)
+        x = rng.standard_normal(9000).astype(np.float32)
+        c = echo.Convolver(ir, block=256)
+        sizes = [100, 480, 7, 1024, 256, 3000]
+        out, i = [], 0
+        for n in sizes * 3:
+            out.append(c.process(x[i:i + n]))
+            i += n
+            if i >= len(x):
+                break
+        y = np.concatenate(out)
+        want = np.convolve(x[:len(y)], ir)[:len(y)]
+        want = np.concatenate([np.zeros(256, np.float32), want])[:len(y)]   # its latency
+        self.assertLess(np.max(np.abs(y - want)), 1e-3)
+
+    def test_ir_is_normalised_and_falls_away(self):
+        h = echo.void_ir(RATE, echo.DEFAULTS)
+        self.assertAlmostEqual(float(np.sum(h.astype(np.float64) ** 2)), 1.0, places=4)
+        q = len(h) // 4
+        e = [db(h[i * q:(i + 1) * q]) for i in range(4)]
+        self.assertEqual(e, sorted(e, reverse=True))          # each quarter quieter
+
+    def test_first_echo_still_lands_on_the_delay(self):
+        e = echo.Echo(cfg(void=True), RATE)
+        e.set_gain(0.0)
+        click = np.zeros(int(1.5 * RATE), np.float32)
+        click[:240] = noise(0.01, -10)
+        out = run(e, click, speaking=True)
+        onset = int(np.argmax(np.abs(out) > np.abs(out).max() * 0.1)) / RATE
+        d = (e.c["delay_ms"] - e.c["path_latency_ms"]) / 1000
+        self.assertAlmostEqual(onset, d, delta=0.03)
+
+    def test_void_rings_on_after_the_word(self):
+        e = echo.Echo(cfg(void=True), RATE)
+        e.set_gain(0.0)
+        word = np.concatenate([noise(0.5, -20), np.zeros(int(4 * RATE), np.float32)])
+        out = run(e, word, speaking=None)
+        late = out[int(2.0 * RATE):int(3.0 * RATE)]       # well after the plain copy
+        self.assertGreater(db(late), -80)
+        self.assertEqual(e.trips, 0)                         # a tail is not feedback
+
+    def test_void_loop_at_margin_still_decays(self):
+        e = echo.Echo(cfg(8.0, void=True), RATE)
+        e.set_gain(0.0)
+        out = loop(e, 12.0, 8.0, noise(0.5, -20))
+        self.assertLess(db(out[-RATE:]), db(out[RATE:2 * RATE]) - 10)
 
 
 if __name__ == "__main__":

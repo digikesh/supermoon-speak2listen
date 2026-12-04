@@ -73,32 +73,42 @@ class SoundscapeTests(unittest.TestCase):
     def test_build_voices_levels_and_cache(self):
         pr = self._prompts()
         cfg = self.cfg
-        cfg.setdefault("listener", {})["voices"] = ["low", "small"]
+        cfg.setdefault("listener", {})["voices"] = ["low", "mid", "high", "small"]
         cfg.setdefault("sound", {}).update(ambience=False, paddles=False)
         assets = self.d / "assets"
         mix = sc.build(assets, cfg, prompts_dir=pr)
         self.assertEqual(sc.listener_lines(assets), {"go_on": ["1"], "mmhmm": ["1", "soft_1"]})
         lv, vd = cfg["mix"]["listener_db"], cfg["mix"]["voice_db"]
-        cents = {}
-        for v in ("low", "small"):
+        centre = {}
+        for v in ("low", "mid", "high", "small"):
             p = sc.listener_path(assets, v, "mmhmm", "1")
             self.assertAlmostEqual(self.heard(p), lv, delta=1.0)
-            self.assertLess(wav_duration(p), 1.6)                        # silence trimmed
+            # a 0.7 s take, trimmed, plus the ethereal reverb's ~1.6 s tail
+            self.assertGreater(wav_duration(p), 1.6)
+            self.assertLess(wav_duration(p), 3.8)
             soft = sc.listener_path(assets, v, "mmhmm", "soft_1")
             self.assertAlmostEqual(self.heard(soft), lv - 4.0, delta=1.0)
             x = sc._read(p)
-            s = np.abs(np.fft.rfft(x))
+            s = np.abs(np.fft.rfft(x)) ** 2
             f = np.fft.rfftfreq(len(x), 1 / 24000)
-            band = (f > 300) & (f < 1200)
-            cents[v] = f[band][np.argmax(s[band])]                       # strongest partial
-            self.assertLess((s[f > 3000] ** 2).sum(), 0.001 * (s ** 2).sum())   # phone band
+            band = (f > 150) & (f < 1500)
+            # the ghost layers sit whole octaves from the voice, so the strongest partial
+            # may be any octave of the shifted 360 Hz partial: fold it to one octave
+            peak = f[band][np.argmax(s[band])]
+            centre[v] = (1200 * np.log2(peak / 360)) % 1200
+            self.assertLess(s[f > 4800].sum(), 0.001 * s.sum())             # the band
             self.assertAlmostEqual(self.heard(sc.prompt_path(assets, v, "intro")), vd, delta=1.0)
             self.assertAlmostEqual(self.heard(sc.prompt_path(assets, v, "consent")), vd, delta=1.0)
             self.assertFalse(sc.prompt_path(assets, v, "repeat").exists())   # no source
-        self.assertAlmostEqual(cents["low"], 360 * 2 ** (-150 / 1200), delta=15)   # 2nd harmonic
-        self.assertAlmostEqual(cents["small"], 360 * 2 ** (800 / 1200), delta=25)
-        self.assertEqual(sc.prompt_path(assets, "low", "consent").read_bytes(),
-                         sc.prompt_path(assets, "small", "consent").read_bytes())
+        for v, got in centre.items():                                    # each preset's shift
+            want = sc.PRESETS[v][0] % 1200
+            off = (got - want + 600) % 1200 - 600
+            self.assertLess(abs(off), 40, (v, got, want))
+        # the prompts are Kesh's own plain voice: the same file in every voice folder
+        for name in ("intro", "consent"):
+            for v in ("mid", "high", "small"):
+                self.assertEqual(sc.prompt_path(assets, "low", name).read_bytes(),
+                                 sc.prompt_path(assets, v, name).read_bytes())
         t0 = sc.listener_path(assets, "low", "go_on", "1").stat().st_mtime_ns
         sc.build(assets, cfg, prompts_dir=pr)                            # unchanged: no rebuild
         self.assertEqual(sc.listener_path(assets, "low", "go_on", "1").stat().st_mtime_ns, t0)

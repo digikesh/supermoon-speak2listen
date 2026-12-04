@@ -10,7 +10,7 @@
 #                          and keep the worst (highest) value.
 set -euo pipefail
 APP="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-CARD="$(awk '$3=="USB-Audio"{gsub(/[\[\]]/,"",$2); print $2; exit}' /proc/asound/cards 2>/dev/null || true)"
+CARD="$(awk -F'[][]' '/USB-Audio/{gsub(/ /,"",$2); print $2; exit}' /proc/asound/cards 2>/dev/null || true)"
 [ -n "$CARD" ] || { echo "no USB audio card found (is the adapter plugged in?)"; exit 1; }
 DEV="plughw:CARD=$CARD,DEV=0"
 MODE="${1:-}"

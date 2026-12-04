@@ -265,27 +265,36 @@ class Mixer:
         if rate not in (RATE, 2 * RATE):
             raise ValueError(f"mic rate {rate}: 24000 or 48000 only")
         os.set_blocking(fd, False)
-        if not self._echo_tried:
-            self._echo_tried = True
-            self.echo = _make_echo(self.cfg)
+        self._ensure_echo()
         with self.mu:
             if self._new_mic is not None:
                 os.close(self._new_mic[0])
             self._new_mic = (fd, rate)
 
+    def _ensure_echo(self):
+        """Make the echo layer on first use. Every echo_* call does this, so a gain sent
+        before the mic pipe arrives is not lost (it used to be, on the first ending after
+        a restart: the echo stayed muted)."""
+        if not self._echo_tried:
+            self._echo_tried = True
+            self.echo = _make_echo(self.cfg)
+
     def echo_gain(self, gain_db, ramp_s=0.0):
         """Echo level relative to its configured level (0 dB = [echo] level_db), ramped."""
+        self._ensure_echo()
         if self.echo:
             with self.mu:
                 self.echo.set_gain(gain_db, ramp_s)
 
     def echo_mute(self, ramp_s=0.3):
+        self._ensure_echo()
         if self.echo:
             with self.mu:
                 self.echo.mute(ramp_s)
 
     def echo_reset(self):
         """New session: empty delay line, muted, watchdog trips cleared."""
+        self._ensure_echo()
         if self.echo:
             with self.mu:
                 self.echo.reset()

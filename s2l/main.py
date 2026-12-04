@@ -83,6 +83,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="speak2listen")
     ap.add_argument("--config", default=str(Path(__file__).resolve().parent.parent / "config.toml"))
     ap.add_argument("--mock", action="store_true", help="keyboard hook + no sound card")
+    ap.add_argument("--keys", action="store_true",
+                    help="laptop test: keyboard pedal, but the real mic and speakers")
     ap.add_argument("--mic-file", help="mock: WAV played into the mic while talking (key s)")
     ap.add_argument("--play", action="store_true", help="mock: really play through aplay")
     ap.add_argument("--playback-device", help="mock --play: ALSA device")
@@ -131,8 +133,11 @@ def main(argv=None):
                         cfg["audio"]["capture_device"], cfg["audio"]["playback_device"])
             time.sleep(5)
         log.info("audio: capture %s, playback %s", audio.capture, audio.playback)
-        # no silent fallback to mock on the real install: fail so systemd retries
-        hook = GpioHook(cfg, events, resume_offhook=_resume_marker())
+        if a.keys:   # laptop test: type u / t / h + Enter for the handset and pedal
+            hook = MockHook(cfg, events)
+            cfg["leds"]["driver"] = "null"
+        else:   # no silent fallback to mock on the real install: fail so systemd retries
+            hook = GpioHook(cfg, events, resume_offhook=_resume_marker())
     # a thock on every press and release; spaced out and capped under spam (s2l/hook.py)
     hook.on_edge = Thocks(audio, store.assets / "mix", cfg["hook"]["thock_min_gap_ms"],
                           cfg["hook"]["thock_max_overlap"])

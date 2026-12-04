@@ -73,6 +73,7 @@ def murmur_pool(data_dir):
 class Status:
     def __init__(self, cfg, engine=None, store=None, hook=None, tail=None, analytics=None):
         self.engine, self.hook, self.tail = engine, hook, tail
+        self.controls = bool((cfg.get("status") or {}).get("controls", False))
         self.data_dir = Path(cfg["paths"]["data_dir"])
         self.analytics = analytics or Analytics(self.data_dir)
         self.live = {}
@@ -133,6 +134,7 @@ class Status:
             "cpu_c": _cpu_temp(),
             "uptime_s": int(time.time() - STARTED),
             "log": self.tail.tail() if self.tail else [],
+            "controls": self.controls,
         })
         return snap
 
@@ -166,6 +168,20 @@ def serve(status, host="0.0.0.0", port=8080):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            url = urlsplit(self.path)
+            act = (parse_qs(url.query).get("do") or [""])[0]
+            if url.path != "/control" or not status.controls or status.engine is None:
+                self.send_error(404)
+                return
+            try:
+                status.engine.test(act)
+            except ValueError:
+                self.send_error(400)
+                return
+            self.send_response(204)
+            self.end_headers()
 
         def log_message(self, *a):  # keep the journal clean
             pass
@@ -212,6 +228,12 @@ table{width:100%;border-collapse:collapse;margin-top:6px;font-variant-numeric:ta
 td{padding:2px 0;border-bottom:1px solid var(--line)}td+td{text-align:right}
 a{color:var(--mute)}.bar{height:6px;background:var(--line);border-radius:3px;margin-top:8px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--call)}
+#ctl{display:none;margin-top:12px}#ctl .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+#ctl button{background:var(--line);color:var(--fg);border:1px solid #333944;border-radius:8px;
+padding:10px 14px;font:inherit;font-weight:600;cursor:pointer;min-width:44px}
+#ctl button:hover{border-color:var(--call)}#ctl button:active{transform:translateY(1px)}
+#ctl button.go{background:#2a2410;border-color:var(--call)}#ctl button.end{background:#2a1314;border-color:var(--rec)}
+#ctl .on{outline:2px solid var(--call)}
 .stale{position:fixed;top:0;left:0;right:0;background:var(--rec);color:#fff;text-align:center;padding:6px;display:none}
 @media (max-width:700px){.top{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.two{grid-template-columns:1fr}.sname{font-size:26px}}
 </style></head><body>
@@ -229,6 +251,21 @@ a{color:var(--mute)}.bar{height:6px;background:var(--line);border-radius:3px;mar
  <div class="card"><div class="k">Light</div><div class="v" id="led">-</div><div class="bar"><i id="ledbar"></i></div></div>
  <div class="card"><div class="k">Echo · murmur</div><div class="v" id="em">-</div><div class="sub" id="sid"></div></div>
  <div class="card"><div class="k">Pi</div><div class="v" id="temp">-</div><div class="sub" id="pi"></div></div>
+</div>
+<div class="card" id="ctl"><div class="k">Test buttons · jump straight to a state</div>
+ <div class="row">
+  <button class="go" data-do="pickup" title="Start a call: consent, then intro">Pick up</button>
+  <button data-do="talk" title="Skip consent and intro: the call is now listening">Skip to talking</button>
+  <button data-do="reply" title="Play the next reply now, at the current stage">Reply now</button>
+ </div>
+ <div class="row"><span class="sub" style="align-self:center;margin:0 4px 0 0">Stage</span>
+  <button data-do="stage0">0</button><button data-do="stage1">1</button><button data-do="stage2">2</button>
+  <button data-do="stage3">3</button><button data-do="stage4">4</button>
+  <button data-do="ending" title="Lights out, then the echo, then the murmur">Ending</button>
+  <button data-do="murmur" title="In the ending: bring the murmur in now">Murmur now</button>
+  <button class="end" data-do="hangup" title="Hang up and reset">Hang up</button>
+ </div>
+ <div class="sub" id="ctlmsg">Stage n = n replies used. Stage, Reply and Ending start a call and skip to talking if needed.</div>
 </div>
 <h1 style="margin-top:22px">Today <span id="day"></span> · <a href="sessions.csv" id="csv">sessions.csv</a> · <a href="sessions.csv?all=1">all days</a></h1>
 <div class="grid">
@@ -258,8 +295,12 @@ const fmt=s=>s==null?'-':s<60?s.toFixed(0)+' s':Math.floor(s/60)+' min '+Math.ro
 const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const rows=o=>Object.entries(o||{}).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')||'<tr><td class=mute>none yet</td></tr>';
 let fails=0,stick=true;$('log').addEventListener('scroll',e=>{const l=e.target;stick=l.scrollTop+l.clientHeight>=l.scrollHeight-20});
+document.querySelectorAll('#ctl button').forEach(b=>b.onclick=async()=>{
+ const m=$('ctlmsg');try{const r=await fetch('control?do='+b.dataset.do,{method:'POST'});
+ m.textContent=r.ok?'Sent: '+b.textContent:'Refused ('+r.status+')';}catch(e){m.textContent='Not sent: '+e;}tick();});
 async function tick(){
  try{const r=await fetch('status.json',{cache:'no-store'});const d=await r.json();fails=0;$('stale').style.display='none';
+ $('ctl').style.display=d.controls?'block':'none';
   const cls=C[d.state]||'idle';const dot=$('dot');dot.style.background=`var(--${cls})`;dot.className='dot'+(cls==='idle'?'':' live');
   $('state').textContent=d.state;$('ssub').textContent=(L[d.state]||'')+' · '+fmt(d.state_s);
   $('hs').textContent=d.handset==null?'?':d.handset==='up'?'UP':'DOWN';$('hs').className='big '+(d.handset==='up'?'ok':'mute');

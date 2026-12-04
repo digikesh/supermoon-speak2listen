@@ -3,9 +3,11 @@
 IDLE -> handset lifted -> CONSENT ("this call is recorded", plain voice, not skippable)
   -> INTRO (soundscape lead-in, then the intro; a press after intro_skip_after_s cuts it)
   -> WAIT_PRESS (the repeat prompt once after repeat_after_s) -> press and release
-  -> TALKING (the listener replies; its stage sets the reply gain and the light)
-  -> stage 9: the light glides to zero -> ECHO_MURMUR (own echo fades in; the murmur of
-     past callers 10 s later, if any beds exist), until the hang-up.
+  -> TALKING (the listener replies; its stage sets the reply gain and the light; from
+     [echo] from_stage the caller's own echo creeps in faintly, from [murmur] from_stage
+     the murmur of past callers too, a little louder each stage)
+  -> the last stage: the light glides to zero -> ECHO_MURMUR (the echo rises to full; the
+     murmur 10 s later, if any beds exist), until the hang-up.
 Hang-up (pedal down 10 s with no close speech, s2l/hook.py) -> RESET -> IDLE: the light
 glides back up, the recording is filed and the murmur job runs, in the background.
 No press, or no speech, for 2 min -> PARKED (soundscape only, light up). A press there
@@ -29,7 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import speech
-from .hook import HANGUP, HOLD, PICKUP, RELEASE, RESUME, TAP
+from .hook import HANGUP, HOLD, PICKUP, RELEASE, RESUME, TAP, Event
 
 log = logging.getLogger("s2l.engine")
 
@@ -60,8 +62,9 @@ def _session(**kw):
                         wait_t=None, repeated=False, press_t=None, last_close_t=None,
                         close_run=0.0, speech_s=0.0, first_speech=False, hold_t=None,
                         hold_spoke=False, stage=0, replies=0, led=1.0,
-                        final_t=None, echo_on=False, murmur_due=None, murmur_t=None,
-                        murmur_bed=None, secs={})
+                        final_t=None, consent_due=None, echo_on=False, echo_db=None,
+                        echo_started=False, echo_warned=False, murmur_due=None, murmur_t=None,
+                        murmur_db=None, murmur_skipped=False, murmur_bed=None, secs={})
     s.__dict__.update(kw)
     return s
 
@@ -88,7 +91,7 @@ class Engine:
         for amb in (self.assets / "mix" / "scape" / "manifest.json",
                     self.assets / "mix" / "ambience.wav"):
             if amb.exists():
-                self.audio.ambience(amb, 0.0, 3.0)
+                self.audio.ambience(amb, self.cfg["mix"].get("ambience_trim_db", 0.0), 3.0)
                 break
         self._rest(True, 0.0)   # on the cradle nobody hears the line: it rests
         faults = 0
@@ -133,6 +136,9 @@ class Engine:
         s, st = self.s, self.state
         if ev.kind == "quit":
             raise Quit()
+        if ev.kind.startswith("test:"):
+            self._test(ev.kind[5:], now)
+            return
         if ev.kind == HANGUP:
             if s:
                 self._reset(now, None if s.hold_t is None else round(ev.t - s.hold_t, 1))
@@ -165,6 +171,54 @@ class Engine:
                                      held_s=None if ev.kind == TAP else round(ev.t - pressed_t, 1))
             s.hold_t, s.hold_spoke = None, False
 
+    # ---------- test buttons (status page) ----------
+    TESTS = ("pickup", "talk", "reply", "stage0", "stage1", "stage2", "stage3", "stage4",
+             "ending", "murmur", "hangup")
+
+    def test(self, action):
+        """A status-page test button. Any thread: it is queued and run on the engine's."""
+        if action not in self.TESTS:
+            raise ValueError(action)
+        self.events.put(Event("test:" + action, self.clock()))
+
+    def _test(self, action, now):
+        log.info("test button: %s", action)
+        s = self.s
+        if s:
+            self.analytics.event("test_button", action=action, state=self.state)
+        if action == "hangup":
+            if s:
+                self._reset(now, None)
+            elif self.state == PARKED:
+                self._enter(IDLE)
+                self._rest(True, 3.0)
+            return
+        if not s:   # every other button starts a call first
+            self._start("test", now)
+            s = self.s
+        if action == "pickup":
+            return
+        if self.state in (CONSENT, INTRO, WAIT_PRESS):   # skip straight to talking
+            self._stop_plays()
+            if self.state == CONSENT:
+                s.consent_due = None
+                self._rest(False, 1.0)
+            self._press(now)
+        lst, n = s.listener, len(self.cfg["listener"]["stage_gains_db"])
+        live = self.state == TALKING and s.final_t is None and lst is not None
+        if action == "reply" and live:
+            r = lst.force(now)
+            if r is not None:
+                self._reply(r, now)
+            for e in self._lst("pop_events") or ():
+                self.analytics.event(e.pop("ev"), **e)
+        elif action.startswith("stage") and live:
+            lst.jump(int(action[5:]))
+        elif action == "ending" and live:
+            lst.jump(n + 1)
+        elif action == "murmur" and self.state == ECHO_MURMUR and s.murmur_db != 0.0:
+            s.murmur_due = now
+
     # ---------- the session ----------
     def _start(self, via, now):
         sid = self.analytics.start(via) or secrets.token_hex(4)
@@ -180,19 +234,21 @@ class Engine:
             s.tail = self.mic(s.rec_path)
         except Exception as e:
             log.error("recording could not start: %s (no mic this session)", e)
-        self._rest(False, self.cfg["flow"]["pickup_lead_s"])
-        self._mixer("echo_reset")
+        self._mixer("echo_reset")   # the line stays quiet under the consent (no soundscape)
         self._led(1.0, 0.5)
         self._enter(CONSENT)
-        if not (self.cfg["flow"].get("consent", True)
-                and self._play(self._prompt(s.voice, "consent"), "consent", now)):
+        # a quiet moment after the lift, then the consent line (_timers starts it)
+        s.consent_due = now + self.cfg["flow"].get("consent_delay_s", 1.5)
+        if not self.cfg["flow"].get("consent", True):
             self._after_consent(now, played=False)
 
     def _after_consent(self, now, played=True):
         if played:
             self.analytics.event("consent_played", cut=False)
         self._enter(INTRO)
-        self.s.intro_due = now + self.cfg["flow"]["pickup_lead_s"]   # the soundscape lead-in
+        lead_s = self.cfg["flow"]["pickup_lead_s"]
+        self._rest(False, lead_s)   # the soundscape opens up, then the intro
+        self.s.intro_due = now + lead_s
 
     def _press(self, now):
         s = self.s
@@ -210,7 +266,12 @@ class Engine:
                 self._lst("played", p.reply, getattr(p.h, "started", None) or p.t0,
                           getattr(p.h, "ended", None) or now)
         busy = {p.kind for p in s.plays}
-        if self.state == CONSENT and "consent" not in busy:
+        if self.state == CONSENT and s.consent_due is not None:
+            if now >= s.consent_due:
+                s.consent_due = None
+                if not self._play(self._prompt(s.voice, "consent"), "consent", now):
+                    self._after_consent(now, played=False)
+        elif self.state == CONSENT and "consent" not in busy:
             self._after_consent(now)
         elif self.state == INTRO and s.intro_t is None and now >= s.intro_due:
             s.intro_t = now   # no intro file: straight on to WAIT_PRESS
@@ -241,15 +302,17 @@ class Engine:
             if lst.stage != s.stage:   # stage 9 is the reply that never comes
                 s.stage = lst.stage
                 self._led(lst.led_level(), lc["final_glide_s" if final else "glide_s"])
+                if not final:   # test-button jumps land here too, back down included
+                    self._stage_levels(now)
             if final:
                 s.final_t = now
         if self.state == TALKING and s.final_t is not None and not s.plays \
                 and now - s.final_t >= lc["final_glide_s"]:
             self._enter(ECHO_MURMUR)
-            self._echo_start(now)
+            self._final_levels(now)
         if s.murmur_due is not None and now >= s.murmur_due:
             s.murmur_due = None
-            self._murmur_start(now)
+            self._murmur_to(0.0, self.cfg["murmur"]["fade_in_s"], now)
         if now - s.last_speech_t >= self.cfg["flow"]["no_speech_timeout_s"]:
             self._park("timeout_no_speech", now)
 
@@ -329,8 +392,11 @@ class Engine:
             summary.update({k: v for k, v in st.items() if k not in ("stage", "replies")})
         except Exception as e:
             log.warning("listener stats: %s", e)
+        trips = self._mixer("echo_trips")
+        if trips:   # the feedback watchdog muted the echo during this session
+            self.analytics.event("echo_guard", count=trips)
         self.analytics.end(why, **summary)
-        ingest = keep and m["enabled"] and s.speech_s >= m["min_session_speech_s"]
+        ingest =keep and m["enabled"] and s.speech_s >= m["min_session_speech_s"]
         start = None if s.press_t is None else max(0.0, s.press_t - s.rec_t0)
         end = None if s.last_close_t is None else s.last_close_t - s.rec_t0 + TAIL_S
         self.spawn(lambda: self.store.finish_recording(
@@ -405,29 +471,87 @@ class Engine:
         except Exception as e:
             log.warning("rest(%s): %s", rest, e)
 
-    def _echo_start(self, now):
-        s, e = self.s, self.cfg["echo"]
-        if e["enabled"] and e["coupling_db"] > -90 and \
-                e["coupling_db"] + ECHO_PATH_DB <= -e["loop_margin_db"]:
-            s.echo_on = True
-            self._mixer("echo_gain", 0.0, e["fade_in_s"])
-            self.analytics.event("echo_start")
-        elif e["enabled"]:
-            log.warning("echo stays off: coupling_db not measured, or the loop gain too high")
+    def _stage_db(self, section, stage):
+        """[echo] / [murmur] level for a listener stage before the final, relative dB
+        (0 = full), or None = silent. stage_db[0] is for from_stage, the last entry
+        holds for every later stage; a single number holds for all. from_stage 0: off."""
+        c = self.cfg[section]
+        first = c.get("from_stage", 0)
+        if not first or stage < first:
+            return None
+        tab = c.get("stage_db", 0.0)
+        tab = list(tab) if isinstance(tab, (list, tuple)) else [tab]
+        return float(tab[min(stage - first, len(tab) - 1)]) if tab else 0.0
+
+    def _stage_levels(self, now):
+        """The listener's stage moved (a reply, or a test button): echo and murmur follow."""
+        e, m = self.cfg["echo"], self.cfg["murmur"]
+        self._echo_to(self._stage_db("echo", self.s.stage), e.get("stage_ramp_s", 6.0))
+        if m["enabled"]:
+            self._murmur_to(self._stage_db("murmur", self.s.stage), m.get("stage_ramp_s", 6.0), now)
+
+    def _final_levels(self, now):
+        """The light is out: the echo rises to full, the murmur start_after_echo_s later."""
+        self._echo_to(0.0, self.cfg["echo"]["fade_in_s"])
         if self.cfg["murmur"]["enabled"]:
-            s.murmur_due = now + self.cfg["murmur"]["start_after_echo_s"]
+            self.s.murmur_due = now + self.cfg["murmur"]["start_after_echo_s"]
+
+    def _echo_safe(self):
+        e = self.cfg["echo"]
+        return e["coupling_db"] > -90 and e["coupling_db"] + ECHO_PATH_DB <= -e["loop_margin_db"]
+
+    def _echo_to(self, db, ramp_s):
+        """Echo to db (relative to [echo] level_db) over ramp_s; None fades it out. It
+        never comes on unless the coupling is measured and the loop gain is safe."""
+        s, e = self.s, self.cfg["echo"]
+        if db is None:
+            if s.echo_on:
+                s.echo_on, s.echo_db = False, None
+                self._mixer("echo_mute", ramp_s)
+                self._publish()
+            return
+        if not e["enabled"] or (s.echo_on and s.echo_db == db):
+            return
+        if not self._echo_safe():
+            if not s.echo_warned:
+                s.echo_warned = True
+                log.warning("echo stays off: coupling_db not measured, or the loop gain too high")
+            return
+        s.echo_on, s.echo_db = True, db   # _listen feeds the mic to it from now on
+        self._mixer("echo_gain", db, ramp_s)
+        if not s.echo_started:
+            s.echo_started = True
+            self.analytics.event("echo_start", stage=s.stage, db=db)
         self._publish()
 
-    def _murmur_start(self, now):
-        beds = self._beds()
+    def _murmur_to(self, db, ramp_s, now):
+        """Murmur to db (relative to the beds as built) over ramp_s, starting a bed if
+        none plays yet; None fades it out."""
+        s = self.s
+        if db is None:
+            if s.murmur_t is not None:
+                self._mixer("murmur_stop", ramp_s)
+                s.murmur_t = s.murmur_db = None
+                self._publish()
+            return
+        if s.murmur_t is None:
+            self._murmur_start(now, db, ramp_s)
+        elif s.murmur_db != db:
+            s.murmur_db = db
+            self._mixer("murmur_gain", db, ramp_s)
+
+    def _murmur_start(self, now, db, ramp_s):
+        s, beds = self.s, self._beds()
         if not beds:
-            self.analytics.event("murmur_start", skipped=True, why="no_bed")
+            if not s.murmur_skipped:
+                s.murmur_skipped = True
+                self.analytics.event("murmur_start", skipped=True, why="no_bed")
             return
         bed = self.rng.choice(beds)
-        self.s.murmur_t, self.s.murmur_bed = now, Path(bed).name
+        s.murmur_t, s.murmur_bed, s.murmur_db = now, Path(bed).name, db
         self._mixer("murmur_bed", [bed] + [b for b in beds if b != bed])
-        self._mixer("murmur_gain", 0.0, self.cfg["murmur"]["fade_in_s"])
-        self.analytics.event("murmur_start", bed=Path(bed).name)
+        self._mixer("murmur_gain", db, ramp_s)
+        self.analytics.event("murmur_start", bed=Path(bed).name, stage=s.stage, db=db)
         self._publish()
 
     # ---------- ADAPTER: names in other modules (fix here if they change) ----------
@@ -513,3 +637,14 @@ class Engine:
                            cwd=str(Path(__file__).resolve().parent.parent))
         except (OSError, subprocess.SubprocessError) as e:
             log.warning("murmur ingest: %s", e)
+            return
+        try:   # what the job did, for the analytics log (outside any session)
+            from . import murmur
+            st = murmur.status(self.store.root)
+            for ev, key in (("murmur_ingest", "last_ingest"), ("murmur_bed", "last_build")):
+                info = dict(st.get(key) or {})
+                if info:
+                    info["at"] = info.pop("t", None)   # keep the event's own clock field
+                    self.analytics.event(ev, **info)
+        except Exception as e:
+            log.debug("murmur status: %s", e)

@@ -1,0 +1,38 @@
+# Laptop test (WSL): real laptop mic and speakers through WSLg's PulseAudio, keyboard pedal.
+#   python3 -m s2l --keys --config scripts/laptop.toml
+# Everything not set here comes from the built-in defaults.
+[paths]
+data_dir = "~/speak2listen-laptop"
+
+[audio]
+capture_device = "pulse"
+playback_device = "pulse"
+
+[echo]
+# laptop with HEADPHONES only: no earpiece-to-mic path, so allow the echo here.
+# Never copy this to the Pi: there it comes from `s2l-levels echo-test`.
+coupling_db = -40.0
+level_db = -24.0       # louder than the booth (-34), for laptop speakers / headphones
+speech_ref_db = -40.0  # a laptop mic hears speech ~20 dB quieter than the handset does
+max_db = -16.0
+gate_db = -52.0        # laptop mic speech sits well under the handset's close_db
+fade_in_s = 6.0        # quicker than the booth's 30 s, for testing
+
+[hook]
+close_db = -52.0       # laptop mic: what counts as speech "at the handset"
+
+[murmur]
+start_after_echo_s = 4.0
+fade_in_s = 8.0
+
+[listener]
+stage_gains_db = [0, 0, -9, -20]   # 4 replies: 2 full, 1 fading, 1 very low; none after
+fade_from_stage = 3                # replies 3-4: soft plain "mm" only
+stage_dwell_s = 30                 # with dwell_from_stage: 30 s of talk with no reply uses one up
+dwell_from_stage = 3
+
+[leds]
+stage_levels = [1.0, 0.75, 0.45, 0.15, 0.0]   # light after replies 1..4, then off
+
+[status]
+controls = true    # test buttons on the status page (turn off for the show)

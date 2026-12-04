@@ -230,11 +230,28 @@ class Base(unittest.TestCase):
     def ends(self):
         return [a[0] for a, k in self.an.named("end")]
 
+    def layer(self, name):
+        """(args..., time) of every call of one mixer op, without the op name."""
+        return [o[1:] for o in self.audio.ops if o[0] == name]
+
+    def walk_stages(self):
+        """FakeListener from the press to stage 9: {stage: first time it was reached}."""
+        self.to_talking()
+        lst, seen = self.eng.s.listener, {}
+        lst.go = True
+        self.talk = lambda t: int(t) % 10 < 5
+        while lst.stage < 9:
+            self.run_for(STEP)
+            seen.setdefault(self.eng.s.stage, self.clock.t)
+        return seen
+
 
 class FlowTests(Base):
     def test_pickup_consent_intro_wait(self):
         self.ev(PICKUP)
         self.assertEqual(self.eng.state, CONSENT)
+        self.assertEqual(self.audio.played, [])                  # a quiet moment first
+        self.run_for(self.cfg["flow"]["consent_delay_s"] + 0.1)
         self.assertEqual(self.audio.played[0][0], "consent")
         self.assertEqual(self.an.named("start")[0][0], ("lift",))
         self.assertIn(("record", "sid1.wav"), self.audio.ops)   # the mic is live from pickup
@@ -266,12 +283,15 @@ class FlowTests(Base):
         self.assertIn((0.75, 8.0), levels)
         t_echo = self.until(ECHO_MURMUR)
         self.assertAlmostEqual(t_echo - t9, 12.0, delta=0.1)
-        self.assertEqual(self.audio.op_times("echo_gain"), [t_echo])
-        self.assertEqual(self.an.events("echo_start"), [{}])
+        self.assertEqual(self.audio.op_times("echo_gain")[-1], t_echo)   # up to full
+        self.assertEqual(self.an.events("echo_start"), [{"stage": 3, "db": -20.0}])
+        self.assertEqual(len(self.audio.op_times("murmur_bed")), 1)   # low since stage 4
         self.run_for(9.5)
-        self.assertEqual(self.audio.op_times("murmur_bed"), [])
+        self.assertLess(self.audio.op_times("murmur_gain")[-1], t_echo)
         self.run_for(1.0)
-        self.assertAlmostEqual(self.audio.op_times("murmur_bed")[0] - t_echo, 10.0, delta=0.05)
+        self.assertAlmostEqual(self.audio.op_times("murmur_gain")[-1] - t_echo, 10.0,
+                               delta=0.05)
+        self.assertEqual(len(self.audio.op_times("murmur_bed")), 1)
         self.assertEqual(self.an.events("stage"), [{"stage": 9, "why": "no_reply"}])
         self.run_for(60)
         self.assertEqual(self.eng.state, ECHO_MURMUR)              # stays until the hang-up
@@ -291,15 +311,58 @@ class FlowTests(Base):
         t_echo = self.to_echo()
         self.run_for(15)
         self.assertEqual(self.audio.op_times("murmur_bed"), [])
-        self.assertEqual(self.audio.op_times("echo_gain"), [t_echo])
+        self.assertEqual(self.audio.op_times("echo_gain")[-1], t_echo)
         self.assertEqual(self.an.events("murmur_start"), [{"skipped": True, "why": "no_bed"}])
         self.assertEqual(self.eng.state, ECHO_MURMUR)
 
     def test_echo_off_until_measured_murmur_still_comes(self):
         self.cfg["echo"]["coupling_db"] = -99.0
+        with self.assertLogs("s2l.engine", "WARNING") as logs:
+            t_echo = self.to_echo()
+            self.run_for(11)
+        self.assertEqual(self.audio.op_times("echo_gain"), [])
+        self.assertEqual(self.an.events("echo_start"), [])
+        self.assertFalse(self.eng.s.echo_on)
+        self.assertNotIn("live", [o[0] for o in self.audio.ops])   # no mic fed to it
+        self.assertEqual(sum("echo stays off" in m for m in logs.output), 1)   # one warning
+        self.assertLess(self.audio.op_times("murmur_bed")[0], t_echo)   # low from stage 4
+        self.assertAlmostEqual(self.audio.op_times("murmur_gain")[-1] - t_echo, 10,
+                               delta=0.05)
+
+    def test_echo_and_murmur_creep_in_with_the_stages(self):
+        seen = self.walk_stages()
+        t_echo = self.until(ECHO_MURMUR)
+        self.run_for(11)
+        echo = self.layer("echo_gain")
+        self.assertEqual([e[:2] for e in echo], [(-20.0, 6.0), (-11.0, 6.0), (0.0, 30.0)])
+        self.assertEqual([e[2] for e in echo], [seen[3], seen[4], t_echo])
+        mur = self.layer("murmur_gain")
+        self.assertEqual([m[:2] for m in mur], [(-12.0, 6.0), (0.0, 30.0)])
+        self.assertEqual(mur[0][2], seen[4])
+        self.assertAlmostEqual(mur[1][2] - t_echo, 10.0, delta=0.05)
+        self.assertEqual(self.audio.op_times("murmur_bed"), [seen[4]])
+        self.assertEqual(self.an.events("echo_start"), [{"stage": 3, "db": -20.0}])
+        self.assertEqual([e.get("stage") for e in self.an.events("murmur_start")], [4])
+
+    def test_echo_feeds_from_its_first_stage_without_a_reset(self):
+        self.to_talking()
+        lst = self.eng.s.listener
+        lst.go = True
+        self.talk = lambda t: int(t) % 10 < 5
+        while self.eng.s.stage < 3:
+            self.assertFalse(self.eng.s.echo_on)
+            self.run_for(STEP)
+        self.run_for(1.0)
+        self.assertEqual(self.eng.state, TALKING)
+        self.assertTrue(self.eng.s.echo_on)
+        self.assertIn("live", [o[0] for o in self.audio.ops])   # the mic goes to the echo
+        self.assertEqual(len(self.audio.op_times("echo_reset")), 1)   # only at the pickup
+
+    def test_from_stage_zero_keeps_the_old_ending(self):
+        self.cfg["echo"]["from_stage"] = self.cfg["murmur"]["from_stage"] = 0
         t_echo = self.to_echo()
         self.run_for(11)
-        self.assertEqual(self.audio.op_times("echo_gain"), [])
+        self.assertEqual(self.layer("echo_gain"), [(0.0, 30.0, t_echo)])
         self.assertAlmostEqual(self.audio.op_times("murmur_bed")[0] - t_echo, 10, delta=0.05)
 
     def test_hang_up_from_every_state(self):
@@ -459,6 +522,77 @@ class RealListenerTests(Base):
         end = self.an.named("end")[0][1]
         self.assertGreater(end["talk_time_s"], 20)
         self.assertGreater(end["speech_runs"], 8)
+
+
+class TestButtonTests(Base):
+    """The status page's test buttons, with the real listener."""
+    listener = None
+
+    def setUp(self):
+        from s2l.listener import Listener
+        self.listener = Listener
+        super().setUp()
+
+    def btn(self, action):
+        self.eng.test(action)
+        self.run_for(STEP)
+
+    def test_buttons_walk_the_states(self):
+        self.btn("pickup")
+        self.assertEqual(self.eng.state, CONSENT)
+        self.btn("talk")
+        self.assertEqual(self.eng.state, TALKING)
+        self.talk = lambda t: int(t) % 10 < 5    # no no-speech timeout
+        self.btn("reply")
+        self.assertEqual([r["stage"] for r in self.an.events("reply")], [1])
+        self.run_for(4)
+        self.btn("stage3")
+        self.assertEqual(self.eng.s.listener.stage, 3)
+        self.run_for(1)
+        self.btn("reply")
+        self.assertEqual(self.an.events("reply")[-1]["stage"], 4)
+        self.btn("ending")
+        self.until(ECHO_MURMUR)
+        self.btn("murmur")
+        self.run_for(1)
+        self.assertTrue(self.audio.op_times("murmur_bed"))
+        self.btn("hangup")
+        self.assertEqual(self.eng.state, IDLE)
+
+    def test_stage_buttons_set_and_fade_the_echo_and_murmur(self):
+        self.btn("talk")
+        self.talk = lambda t: int(t) % 10 < 5
+        self.btn("stage3")
+        self.run_for(STEP)
+        self.assertEqual(self.layer("echo_gain")[-1][:2], (-20.0, 6.0))
+        self.assertEqual(self.layer("murmur_bed"), [])
+        self.btn("stage4")
+        self.run_for(STEP)
+        self.assertEqual(self.layer("echo_gain")[-1][:2], (-11.0, 6.0))
+        self.assertEqual(self.layer("murmur_gain")[-1][:2], (-12.0, 6.0))
+        self.btn("stage1")   # back below: both fade out
+        self.run_for(STEP)
+        self.assertEqual(self.layer("echo_mute")[-1][:1], (6.0,))
+        self.assertEqual(self.layer("murmur_stop")[-1][:1], (6.0,))
+        self.assertFalse(self.eng.s.echo_on)
+        self.assertIsNone(self.eng.s.murmur_t)
+        self.btn("stage4")   # and in again, straight to the stage-4 levels
+        self.run_for(STEP)
+        self.assertEqual(self.layer("echo_gain")[-1][:2], (-11.0, 6.0))
+        self.assertEqual(len(self.layer("murmur_bed")), 2)
+        self.assertEqual(len(self.an.events("echo_start")), 1)   # once per session
+        self.btn("ending")
+        self.until(ECHO_MURMUR)
+        self.assertEqual(self.layer("echo_gain")[-1][:2], (0.0, 30.0))
+
+    def test_stage_button_starts_a_call(self):
+        self.btn("stage2")
+        self.assertEqual(self.eng.state, TALKING)
+        self.assertEqual(self.eng.s.listener.stage, 2)
+
+    def test_unknown_button_refused(self):
+        with self.assertRaises(ValueError):
+            self.eng.test("rm -rf")
 
 
 if __name__ == "__main__":

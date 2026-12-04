@@ -186,6 +186,28 @@ class MixerTests(unittest.TestCase):
             m.mix_block()
         self.assertIsNone(m.mic_fd)                                      # EOF closes it
 
+    def test_echo_gain_before_the_mic_pipe_is_kept(self):
+        """The engine fades the echo in, then the first mic audio arrives. That gain must
+        not be lost (it was, on the first ending after every restart)."""
+        from s2l import config
+        cfg = config.load(None)
+        cfg["echo"].update(coupling_db=-30.0, gate_db=-60.0, speech_ref_db=-30.0,
+                           level_db=-24.0, max_db=-12.0)
+        m = mixer.Mixer("null", cfg=cfg)
+        m.echo_reset()
+        m.echo_gain(0.0, 0.05)               # before live(), as the engine does it
+        r, w = os.pipe()
+        m.live(r, 48000)
+        self.assertIsNotNone(m.echo)
+        t = np.arange(48000) / 48000
+        tone = np.sin(2 * np.pi * 800 * t) * 0.05
+        out = []
+        for i in range(0, len(tone), 960):
+            os.write(w, (tone[i:i + 960] * 32767).astype("<i2").tobytes())
+            out += [m.mix_block(), m.mix_block()]
+        self.assertGreater(self.rms(b"".join(out[40:])), 0.0)
+        os.close(w)
+
     def test_echo_off_or_missing_is_silent(self):
         from s2l import config
         m = mixer.Mixer("null", cfg=config.load(None))   # echo not measured: refuses to run

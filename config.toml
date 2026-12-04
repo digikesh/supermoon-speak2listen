@@ -28,6 +28,7 @@ thock_min_gap_ms = 60  # thocks are never closer together than this...
 thock_max_overlap = 3  # ...and never more than this many sound at once
 
 [flow]
+consent_delay_s = 1.5     # quiet after the lift before the consent line
 consent = true            # "This call is recorded..." first, every session, not skippable
 pickup_lead_s = 1.5       # soundscape fades in, then this long before the intro
 intro_skip_after_s = 4.0  # a press this long into the intro starts the conversation
@@ -39,33 +40,38 @@ no_speech_timeout_s = 120 # TALKING / ECHO_MURMUR with no speech: PARKED
 voice = "session"         # "session" = one random voice per session, "reply" = random each
                           # time, or a preset name to fix it
 voices = ["low", "mid", "high", "small", "blend"]
-k = 2.5                   # wait = clamp(k * median pause, wait_min_s, wait_max_s)
-wait_min_s = 0.8
-wait_max_s = 3.0
-default_pause_s = 0.6     # until 4 pauses have been heard
-fast_lane = true          # false = slow lane only (ship this if the replay test says so)
-fast_wait_s = [0.5, 0.7]  # after the last speaking chunk, minus output_latency_ms
+# timing: never mid-sentence. "safe" = just past this visitor's own longest usual
+# mid-sentence pause (the pauses they carried on from); a reply waits for that silence,
+# or only a little less when the phrase audibly ended (pitch fell / went low, not an "um").
+wait_min_s = 0.6          # safe wait is clamped to wait_min_s..wait_max_s
+wait_max_s = 1.6
+default_safe_s = 1.0      # until 4 of their pauses are known
+safe_pct = 90
+safe_margin_s = 0.15
+end_wait_min_s = 0.45     # quickest reply after an audible phrase end
+default_pause_s = 0.6
+fast_lane = true          # false = always wait the full safe time
 output_latency_ms = 80    # measured on the booth
 pitch_move_st = 2.0       # semitones over the last 150-300 ms of voiced speech
 pitch_low_pct = 26        # ...or this percentile of the visitor's own pitch,
 pitch_low_ms = 110        # held this long within the last 500 ms
-filler_extra_s = 1.0      # added to the slow wait after an "um"
-warmup_speech_s = 15      # slow lane + plain continuers until this much speech is heard
-min_run_s = 1.0           # the phrase just ended must be this long
+filler_extra_s = 0.6      # added to the slow wait after an "um"
+warmup_speech_s = 6       # slow lane + plain continuers until this much speech is heard
+min_run_s = 0.6           # the phrase just ended must be this long
 wide_pool_pause_s = 1.0   # yeah / I see / okay / right only after this long a pause
 oh_loud_z = 1.0           # "oh" only after a phrase this loud (z-score) and pitch-varied
 mirror = 0.33             # take gain follows the visitor's loudness this far, max +-3 dB
 smart_turn = false        # optional tiebreaker experiment
-min_talk_s = 2.0          # speech needed since the last reply
-min_spacing_s = 4.0       # between replies
-silence_nudge_s = 8.0     # nobody speaking: a nudge (first one: 10 s). Never while the
+min_talk_s = 1.5          # speech needed since the last reply
+min_spacing_s = 2.0       # after the previous reply has ended (its reverb tail included)
+silence_nudge_s = 7.0     # nobody speaking: a nudge (first one: 8 s). Never while the
                           # pedal is held down
 max_silence_nudges = 2
 nudge_share = 0.3         # after > 8 s of talk AND a full slow-lane wait
 stage_gains_db = [0, 0, 0, 0, -4, -8, -13, -22]   # replies 1..8; none after
 stage_dwell_s = 45        # from stage 5: speech with no reply this long uses up a stage
-band_hz = [300, 2400]
-reverb = 18
+band_hz = [160, 3200]    # the choir: soft slopes at these corners
+reverb = 62
 speech_threshold = 0.5
 
 [leds]
@@ -94,12 +100,23 @@ max_db = -28.0
 fade_in_s = 30.0
 coupling_db = -99.0       # worst case from `s2l-levels echo-test`; echo stays off until set
 loop_margin_db = 6.0      # echo path (~-14 dB) + coupling must be at most -this
+# the echo creeps in before the end: faint from listener stage from_stage, louder each
+# stage, full (0 dB) over fade_in_s once the light is out. 0 = only at the end.
+# stage_db[0] is for from_stage, the last entry holds for any later stage (dB re level_db)
+# from_stage = 3
+# stage_db = [-20.0, -11.0]
+# stage_ramp_s = 6.0       # each stage step (and the fade back out on a test jump down)
 
 [murmur]
 enabled = true
 level_db = -40.0          # as heard: about level with the soundscape; tune by ear
 start_after_echo_s = 10.0 # murmur starts this long after the echo starts
 fade_in_s = 30.0
+# the murmur starts very low at listener stage from_stage (0 = only at the end), then
+# rises to full over fade_in_s, start_after_echo_s after the echo starts its final rise
+# from_stage = 4
+# stage_db = -12.0         # dB re the beds as built; a list works like [echo] stage_db
+# stage_ramp_s = 6.0
 voices = 4                # seats per bed (3-5)
 lowpass_hz = 850          # the bed's final low-pass
 reverb = 85
@@ -121,7 +138,7 @@ check_tries = 4
 [mix]
 # loudness of each role AS HEARD (through the earpiece EQ below), dBFS
 voice_db = -21.9          # consent, intro and repeat
-listener_db = -24.0       # replies at stages 1-4
+listener_db = -28.0       # replies (the choir), before the stage fade
 ambience_db = -40.0       # the soundscape: constant throughout
 ambience_duck_db = -8.0
 paddle_db = -22.0         # the thock on every pedal press (release 3 dB softer)
@@ -175,3 +192,4 @@ relay_db = -46.0
 enabled = true             # read-only monitor page: http://<pi>:8080/ (numbers + log, no audio)
 host = "0.0.0.0"
 port = 8080
+controls = false         # true: test buttons on the page (start a call, jump stages, end)

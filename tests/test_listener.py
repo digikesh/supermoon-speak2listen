@@ -75,14 +75,14 @@ class Sim:
                 got.append(r)
         return got
 
-    def warm(self, secs=16.0):
-        """Talk past the warm-up with 0.5 s breaths (no reply fits in them), then pause
-        for one reply so the next phrase starts fresh: stage 1 used, median pause 0.5 s,
-        slow wait 1.25 s."""
+    def warm(self, secs=16.0, pause=0.5):
+        """Talk past the warm-up with `pause` s mid-sentence breaths (no reply fits in them),
+        then pause for one reply so the next phrase starts fresh: stage 1 used, and the
+        visitor's pauses learned (0.5 s breaths: median pause ~0.51 s, safe wait ~0.66 s)."""
         n = 0
         while n < secs:
             self.speak(2.0)
-            self.quiet(0.5)
+            self.quiet(pause)
             n += 2.0
         self.speak(2.0)
         assert len(self.quiet(4.0)) == 1
@@ -97,25 +97,63 @@ class Sim:
         return self.quiet(pause)
 
 
-FAST_CUES = {"pitch_move_st": 3.0, "loud_z": 0.5}
+FAST_CUES = {"pitch_move_st": -3.0, "loud_z": 0.5}     # a clear fall, trailing off
+
+
+def fast_wait(l):
+    """The fast lane's wait for this listener's learned tempo (output latency 0)."""
+    c = l.c
+    return min(l.safe_wait(), max(c["end_wait_min_s"], l.median_pause() + c["safe_margin_s"]))
 
 
 class Lanes(unittest.TestCase):
-    def test_fast_lane_on_pitch_cue_with_support(self):
+    def test_safe_wait_learns_their_mid_sentence_pauses(self):
+        s = Sim()
+        self.assertAlmostEqual(s.l.safe_wait(), 1.0)            # default until 4 are known
+        s.warm()                                                 # 0.5 s breaths
+        self.assertAlmostEqual(s.l.safe_wait(), 0.512 + 0.15, delta=0.02)
+        slow = Sim()
+        slow.warm(pause=1.3)                                     # long thinker: up to the cap
+        self.assertAlmostEqual(slow.l.safe_wait(), 1.3 + 0.15, delta=0.04)
+        fast = Sim()
+        fast.warm(pause=0.25)                                    # quick breaths: the floor
+        self.assertAlmostEqual(fast.l.safe_wait(), 0.6)
+
+    def test_fast_lane_on_falling_pitch_with_support(self):
         s = Sim()
         s.warm()
         r = s.phrase(2.5, FAST_CUES)
         self.assertEqual(len(r), 1)
         self.assertEqual(r[0].lane, "fast")
-        self.assertGreaterEqual(r[0].gap_s, 0.5)
-        self.assertLessEqual(r[0].gap_s, 0.7 + CHUNK_S)
+        self.assertAlmostEqual(r[0].wait_s, fast_wait(s.l), delta=0.002)
+        self.assertLessEqual(r[0].wait_s, s.l.safe_wait() + 1e-9)
+        self.assertGreaterEqual(r[0].wait_s, 0.45)
+        self.assertGreaterEqual(r[0].gap_s, r[0].wait_s)
+        self.assertLess(r[0].gap_s, r[0].wait_s + CHUNK_S + 1e-6)
 
-    def test_fast_wait_minus_output_latency(self):
+    def test_fast_wait_floor_and_safe_ceiling(self):
+        # very quick breaths: safe is the 0.6 s floor, the fast wait the 0.45 s floor
+        s = Sim()
+        s.warm(pause=0.25)
+        r = s.phrase(2.5, FAST_CUES)[0]
+        self.assertEqual(r.lane, "fast")
+        self.assertAlmostEqual(r.wait_s, 0.45, delta=0.002)
+        # all pauses alike: median + margin equals safe, so the fast lane is never sooner
+        s = Sim()
+        s.warm(pause=0.9)
+        r = s.phrase(2.5, FAST_CUES)[0]
+        self.assertEqual(r.lane, "fast")
+        self.assertAlmostEqual(r.wait_s, s.l.safe_wait(), delta=0.002)
+
+    def test_waits_minus_output_latency(self):
         s = Sim(output_latency_ms=100)
         s.warm()
         r = s.phrase(2.5, FAST_CUES)[0]
         self.assertEqual(r.lane, "fast")
-        self.assertLessEqual(r.gap_s, 0.6 + CHUNK_S)
+        self.assertAlmostEqual(r.wait_s, fast_wait(s.l) - 0.1, delta=0.002)
+        r = s.phrase(2.5, {"loud_z": 2.0})[0]
+        self.assertEqual(r.lane, "slow")
+        self.assertAlmostEqual(r.wait_s, s.l.safe_wait() - 0.1, delta=0.002)
 
     def test_low_pitch_cue_also_counts(self):
         s = Sim()
@@ -126,30 +164,37 @@ class Lanes(unittest.TestCase):
     def test_long_run_is_a_supporting_cue(self):
         s = Sim()
         s.warm()                                   # runs of 2 s so far
-        r = s.phrase(4.0, {"pitch_move_st": -2.5, "loud_z": -0.5})[0]
+        r = s.phrase(4.0, {"pitch_move_st": -2.5, "loud_z": 1.5})[0]   # loud, but long
         self.assertEqual(r.lane, "fast")
 
     def test_pitch_cue_without_support_is_slow(self):
         s = Sim(min_talk_s=1.0)
         s.warm()
-        r = s.phrase(1.5, {"pitch_move_st": 3.0, "loud_z": -0.5})[0]   # short run, quiet
+        r = s.phrase(1.5, {"pitch_move_st": -3.0, "loud_z": 1.5})[0]   # short run, loud
         self.assertEqual(r.lane, "slow")
+
+    def test_rising_end_is_not_a_fast_cue(self):
+        s = Sim()
+        s.warm()
+        r = s.phrase(4.0, {"pitch_move_st": 3.0, "loud_z": -0.5})[0]   # long, trailing off
+        self.assertEqual(r.lane, "slow")
+        self.assertAlmostEqual(r.wait_s, s.l.safe_wait(), delta=0.002)
 
     def test_no_cue_is_slow_lane(self):
         s = Sim()
         s.warm()
         r = s.phrase(2.5, {"loud_z": 2.0})[0]
         self.assertEqual(r.lane, "slow")
-        self.assertAlmostEqual(r.wait_s, 2.5 * r.median_pause_s, delta=0.01)
+        self.assertAlmostEqual(r.wait_s, s.l.safe_wait(), delta=0.002)
         self.assertGreaterEqual(r.gap_s, r.wait_s)
         self.assertLess(r.gap_s, r.wait_s + 2 * CHUNK_S)
 
-    def test_filler_is_slow_and_adds_a_second(self):
+    def test_filler_is_slow_and_adds_extra(self):
         s = Sim()
         s.warm()
         r = s.phrase(2.5, {**FAST_CUES, "filler": True})[0]
         self.assertEqual(r.lane, "slow")
-        self.assertAlmostEqual(r.wait_s, 2.5 * r.median_pause_s + 1.0, delta=0.01)
+        self.assertAlmostEqual(r.wait_s, s.l.safe_wait() + 0.6, delta=0.002)
         self.assertTrue(r.cues["filler"])
 
     def test_warmup_is_slow_lane(self):
@@ -157,13 +202,13 @@ class Lanes(unittest.TestCase):
         r = s.phrase(2.5, FAST_CUES)[0]
         self.assertEqual(r.lane, "slow")
         self.assertTrue(r.warmup)
-        self.assertAlmostEqual(r.wait_s, 1.5, delta=0.01)   # default pause 0.6 s * 2.5
+        self.assertAlmostEqual(r.wait_s, 1.0, delta=0.002)   # default safe: no pauses known
 
     def test_fast_lane_off(self):
         s = Sim(fast_lane=False)
         s.warm()
         for _ in range(4):
-            for _, r in [(0, x) for x in s.phrase(2.5, FAST_CUES)]:
+            for r in s.phrase(2.5, FAST_CUES):
                 self.assertNotEqual(r.lane, "fast")
         self.assertTrue(s.replies)
 
@@ -175,16 +220,27 @@ class Lanes(unittest.TestCase):
                 s.quiet(pause)
             return s.phrase(2.0, pause=5.0)[0].wait_s
         fast, slow = wait_for(0.35), wait_for(1.1)
-        self.assertLess(fast, 1.0)
-        self.assertGreater(slow, 2.4)
+        self.assertAlmostEqual(fast, 0.6, delta=0.01)        # the floor
+        self.assertGreater(slow, 1.2)                        # just past their 1.1 s pauses
 
-    def test_long_talk_shortens_the_wait(self):
-        s = Sim()
-        for _ in range(4):
-            s.speak(4.0)
-            s.quiet(0.9)              # median pause ~0.9 s: wait 2.25 s, never reached
-        r = s.phrase(2.0, pause=4.0)[0]
-        self.assertAlmostEqual(r.wait_s, 0.8 * 2.5 * r.median_pause_s, delta=0.01)
+    def test_never_replies_into_their_usual_mid_sentence_pause(self):
+        """The artist's hard rule: a visitor who always pauses 0.9 s mid-sentence never
+        gets a reply in such a pause, whatever the phrase end sounded like."""
+        for seed in range(5):
+            s = Sim(seed=seed, output_latency_ms=80)
+            cues = [NEUTRAL, FAST_CUES, {"low_pitch_ms": 200, "loud_z": -1.0},
+                    {"pitch_move_st": -4.0, "loud_z": -2.0}, {**FAST_CUES, "filler": True}]
+            for i in range(40):
+                # the first phrases teach the listener their pauses (4 are needed)
+                s.fake.cues = {**NEUTRAL, **(cues[i % len(cues)] if i >= 5 else {})}
+                s.speak([2.0, 3.0, 4.5, 1.2][i % 4])
+                self.assertEqual(s.quiet(0.9), [], i)
+            self.assertEqual(s.replies, [])
+            self.assertGreater(s.l.safe_wait() - 0.08, 0.9)
+            # a clearly longer silence does get its reply
+            s.fake.cues = {**NEUTRAL, **FAST_CUES}
+            s.speak(3.0)
+            self.assertEqual(len(s.quiet(2.0)), 1)
 
 
 class Timing(unittest.TestCase):
@@ -193,7 +249,7 @@ class Timing(unittest.TestCase):
         s.warm()
         before = s.l.stats()["cancelled"]
         s.speak(2.5)
-        s.quiet(0.8)                       # shorter than the 1.25 s wait
+        s.quiet(0.4)                       # shorter than the ~0.66 s safe wait
         s.speak(1.0)
         ev = s.l.pop_events()
         self.assertTrue(any(e["ev"] == "reply_cancelled" for e in ev))
@@ -205,7 +261,7 @@ class Timing(unittest.TestCase):
         s.warm()
         s.speak(2.5)
         # a single speaking chunk lands exactly on the chunk where the wait runs out
-        wait = 2.5 * s.l.median_pause()
+        wait = s.l.safe_wait()
         n = int(np.ceil(wait / CHUNK_S - 1e-6)) - 1
         for _ in range(n):
             s.step(0.05)
@@ -218,20 +274,35 @@ class Timing(unittest.TestCase):
         s = Sim()
         s.speak(3.0)
         s.quiet(0.4)
-        self.assertEqual(s.phrase(0.8), [])
+        self.assertEqual(s.phrase(0.5), [])                  # under min_run_s 0.6
+        self.assertEqual(len(s.phrase(0.8)), 1)
 
-    def test_needs_two_seconds_of_talk_since_last_reply(self):
+    def test_needs_min_talk_since_last_reply(self):
         s = Sim()
         self.assertEqual(len(s.phrase(2.5, pause=5.0)), 1)
-        self.assertEqual(s.phrase(1.5, pause=2.5), [])      # only 1.5 s since the reply
+        self.assertEqual(s.phrase(1.2, pause=2.5), [])      # only 1.2 s since the reply
+        self.assertEqual(len(s.phrase(1.0, pause=2.5)), 1)  # 2.2 s now
 
     def test_min_spacing(self):
-        s = Sim(min_spacing_s=4.0, play_s=0.3)
+        s = Sim(play_s=0.3, min_talk_s=0.9)
+        self.assertEqual(s.l.c["min_spacing_s"], 2.0)
         s.warm()
-        self.assertEqual(len(s.phrase(2.2, FAST_CUES, pause=1.2)), 1)
-        # that reply ended ~0.9 s into the pause; the next one would be 3.1 s later
-        self.assertEqual(s.phrase(2.2, FAST_CUES, pause=1.2), [])
-        self.assertEqual(len(s.phrase(2.2, FAST_CUES, pause=1.2)), 1)
+        self.assertEqual(len(s.phrase(1.0, FAST_CUES, pause=0.8)), 1)
+        # that reply ended ~0.96 s into the pause; the next would come ~1.8 s after it
+        self.assertEqual(s.phrase(1.0, FAST_CUES, pause=0.8), [])
+        self.assertEqual(len(s.phrase(1.0, FAST_CUES, pause=0.8)), 1)
+
+    def test_spacing_counts_from_the_end_of_the_reply(self):
+        s = Sim(play_s=1.6, min_talk_s=0.9)       # a reply with its long reverb tail
+        s.warm()
+        self.assertEqual(len(s.phrase(1.0, FAST_CUES, pause=3.0)), 1)
+        # 1.6 s tail, ~2.3 s pause after it ends, then 1 s talk: 3.3 s after the end
+        self.assertEqual(len(s.phrase(1.0, FAST_CUES, pause=3.0)), 1)
+        s2 = Sim(play_s=2.5, min_talk_s=0.9)
+        s2.warm()
+        self.assertEqual(len(s2.phrase(1.0, FAST_CUES, pause=2.6)), 1)
+        # the reply ended ~0.6 s before they spoke again; next gap ~1.7 s after its end
+        self.assertEqual(s2.phrase(1.0, FAST_CUES, pause=2.6), [])
 
     def test_nothing_while_speaking(self):
         s = Sim()
@@ -249,17 +320,19 @@ class Choice(unittest.TestCase):
             self.assertIn(r[0].line, PLAIN_LINES)
             self.assertEqual(r[0].pool, "plain")
 
-    def test_fast_lane_only_plain_continuers(self):
+    def test_fast_lane_only_backchannels(self):
         for seed in range(20):
-            s = Sim(seed=seed)
+            s = Sim(seed=seed, nudge_share=1.0)
             s.warm()
             r = s.phrase(2.5, FAST_CUES)[0]
-            self.assertIn(r.line, PLAIN_LINES)
+            self.assertEqual(r.kind, "backchannel")   # never a nudge on a quick reply
 
     def _strong(self, seed, **cues):
-        s = Sim(seed=seed, nudge_share=0.0, lines=RICH)
-        s.warm()
-        # long run and a clear fall (1.5 st: under the 2 st fast-lane cue), slow lane
+        # a falling end after a long run would be fast-lane with the fast lane on, so the
+        # strong-boundary slow lane is tested with it off; 0.9 s breaths make the safe
+        # wait ~1.05 s, past the 1 s the wide pool needs
+        s = Sim(seed=seed, nudge_share=0.0, lines=RICH, fast_lane=False)
+        s.warm(pause=0.9)
         c = {"pitch_move_st": -1.5, "loud_z": -0.5, **cues}
         r = s.phrase(3.0, c, pause=4.0)[0]
         self.assertEqual(r.lane, "slow")
@@ -272,8 +345,8 @@ class Choice(unittest.TestCase):
         # without the fall, or after a short phrase: plain only
         for seed in range(40):
             self.assertIn(self._strong(seed, pitch_move_st=0.0).line, PLAIN_LINES)
-            s = Sim(seed=seed, nudge_share=0.0, min_talk_s=1.0)
-            s.warm()
+            s = Sim(seed=seed, nudge_share=0.0, min_talk_s=1.0, fast_lane=False)
+            s.warm(pause=0.9)
             r = s.phrase(1.2, {"pitch_move_st": -1.5, "loud_z": -0.5})[0]
             self.assertIn(r.line, PLAIN_LINES)
 
@@ -281,16 +354,19 @@ class Choice(unittest.TestCase):
         lines = set()
         for seed in range(40):
             s = Sim(seed=seed, nudge_share=0.0, fast_lane=False)
-            s.warm()
+            s.warm(pause=0.9)
             lines.add(s.phrase(3.0, {"pitch_move_st": -3.0, "loud_z": 0.5})[0].line)
         self.assertTrue(lines & WIDE_ONLY)
 
-    def test_wide_pool_needs_a_one_second_pause(self):
-        s = Sim(seed=1, nudge_share=0.0, k=1.0)        # wait 0.8 s: under 1 s
-        s.warm()
-        for _ in range(5):
-            r = s.phrase(3.0, {"pitch_move_st": -1.5, "loud_z": -0.5}, pause=4.5)
-            self.assertIn(r[0].line, PLAIN_LINES)
+    def test_wide_pool_reachable_in_fast_lane(self):
+        # a full phrase that clearly ended may get "yeah" / "I see" even on a quick reply
+        lines = set()
+        for seed in range(40):
+            s = Sim(seed=seed, nudge_share=0.0, lines=RICH)
+            s.warm()
+            r = s.phrase(3.0, {"pitch_move_st": -2.5, "loud_z": -0.5}, pause=4.0)[0]
+            lines.add(r.line)
+        self.assertTrue(lines - set(PLAIN_LINES))
 
     def test_oh_only_when_loud_and_varied(self):
         loud = {"loud_z": 1.5, "pitch_var": 3.0, "pitch_sd": 1.5, "rel_db": 2.0}
@@ -339,7 +415,8 @@ class Choice(unittest.TestCase):
             s2.warm()
             r2 = s2.phrase(9.0)[0]
             self.assertEqual(r2.kind, "nudge")
-            self.assertGreaterEqual(r2.gap_s, 0.8)
+            self.assertEqual(r2.lane, "slow")
+            self.assertGreaterEqual(r2.gap_s, s2.l.safe_wait())
             s3 = Sim(seed=seed, nudge_share=1.0)
             s3.warm()
             s3.phrase(2.5, FAST_CUES, pause=4.5)  # a reply, then only 5 s of talk
@@ -428,6 +505,23 @@ class Choice(unittest.TestCase):
                 self.assertEqual(r.kind, "backchannel")
 
 
+    def test_four_reply_booth(self):
+        """The booth setting: 4 replies, soft from reply 3, then nothing."""
+        for seed in range(6):
+            s = Sim(seed=seed, lines=RICH, nudge_share=1.0, stage_gains_db=[0, 0, -9, -20],
+                    fade_from_stage=3)
+            s.warm()
+            for _ in range(10):
+                s.phrase(9.0, {"pitch_move_st": -3.0, "loud_z": 2.0, "pitch_var": 4.0,
+                               "rel_db": 8.0}, pause=4.5)
+            rs = [r for _, r in s.replies]
+            self.assertEqual([r.stage for r in rs][-2:], [3, 4])   # warm() may take reply 1
+            self.assertEqual([r.gain_db for r in rs if r.stage >= 3], [-9, -20])
+            for r in rs[-2:]:
+                self.assertIn(r.line, PLAIN_LINES)
+                self.assertEqual(r.take_class, "soft")
+            self.assertTrue(s.l.finished)
+
 class Voice(unittest.TestCase):
     def test_session_voice_is_fixed(self):
         s = Sim(seed=5)
@@ -506,12 +600,17 @@ class Silence(unittest.TestCase):
         self.assertTrue(all(r.kind == "silence_nudge" and r.lane == "silence" for r in got))
         self.assertTrue(all(r.line in NUDGES - {"really"} for r in got))
         t1, t2 = s.replies[0][0], s.replies[1][0]
-        self.assertAlmostEqual(t1, 10.0, delta=CHUNK_S * 2)     # first one: 10 s
-        self.assertAlmostEqual(t2 - (t1 + 0.8), 8.0, delta=CHUNK_S * 2)
-        self.assertEqual(s.l.stage, 2)
-        # speech re-arms them
-        s.speak(1.0)
-        self.assertEqual(len(s.quiet(9.0)), 1)
+        self.assertAlmostEqual(t1, 8.0, delta=CHUNK_S * 2)      # first one: 8 s
+        self.assertAlmostEqual(t2 - (t1 + 0.8), 7.0, delta=CHUNK_S * 2)
+        self.assertEqual(s.l.stage, 0)   # silence nudges do not use up the fade
+        # a blip of sound does not re-arm them; real talking does
+        s.speak(0.3)
+        self.assertEqual(len(s.quiet(9.0)), 0)
+        s.speak(1.0)                     # a real run (>= 0.6 s), too little talk to answer
+        got = s.quiet(9.0)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].kind, "silence_nudge")
+        self.assertEqual(s.l.stage, 0)
 
     def test_pedal_blocks_silence_nudges_not_replies(self):
         s = Sim(seed=0)
@@ -585,12 +684,20 @@ class RealProsody(unittest.TestCase):
             s.step(0.05, silence)
         return [r for _, r in s.replies]
 
-    def test_rising_loud_end_goes_fast(self):
+    def test_falling_long_end_goes_fast(self):
+        end = np.concatenate([self.voice(140, 2.5, amp=0.2),
+                              self.voice(140, 0.3, semitones=-4, amp=0.2)])
+        r = self.run_phrases(end)
+        self.assertEqual(len(r), 1)
+        self.assertEqual(r[0].lane, "fast")
+        self.assertLessEqual(r[0].cues["pitch_move_st"], -1.0)
+
+    def test_rising_loud_end_goes_slow(self):
         end = np.concatenate([self.voice(140, 2.5, amp=0.2),
                               self.voice(140, 0.3, semitones=4, amp=0.2)])
         r = self.run_phrases(end)
         self.assertEqual(len(r), 1)
-        self.assertEqual(r[0].lane, "fast")
+        self.assertEqual(r[0].lane, "slow")
         self.assertGreaterEqual(r[0].cues["pitch_move_st"], 2.0)
 
     def test_held_um_goes_slow(self):

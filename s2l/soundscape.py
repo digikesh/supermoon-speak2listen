@@ -11,7 +11,7 @@ What is built (only again when a source, a setting or this code changes; see .ke
                                          (soft takes 4 dB under, fuller takes 3 dB over)
     listener/index.json                  {line: [take, ...]}
     prompts/<voice>/{consent,intro,repeat}.wav
-                                         intro and repeat in that voice, wider band;
+                                         intro and repeat: Kesh's own voice, unshifted;
                                          consent in a plain, clear chain (same file in
                                          every voice folder), all matched to voice_db
     paddle_{down,up}_{1..4}.wav          the pedal thocks
@@ -42,7 +42,17 @@ RATE = 24000
 VERSION = 5   # bump to force a rebuild after changing this file
 
 # voice preset -> pitch shift(s) in cents; two shifts are mixed equally (brief 5.2)
-PRESETS = {"low": (-150,), "mid": (250,), "high": (500,), "small": (800,), "blend": (450, -100)}
+# kept lower than first built (Kesh: "just a high pitch thing"): mostly around his own pitch
+# 20261204: a narrower, neutral range (Kesh: first "too manly", then the choir "too shrill")
+PRESETS = {"low": (-150,), "mid": (50,), "high": (200,), "small": (300,), "blend": (-150, 200)}
+
+# the choir (Kesh: "many human, with harmonies", like the Avatar State): every reply is a
+# crowd speaking in unison. (cents from the preset voice, volume, ms late). Retuned after
+# a spectrogram pass: no octave-up layer (it made it shrill), and the copies sit 23-71 ms
+# apart so they read as other people, not as a flanger (7-40 ms combs sound metallic).
+CHOIR = [(0, 1.0, 0), (9, 0.6, 23), (-11, 0.55, 47), (5, 0.45, 71),   # the crowd, in unison
+         (-500, 0.28, 37), (-1200, 0.22, 15),                         # a fourth, an octave down
+         (700, 0.12, 53)]                                              # a hint of a fifth up
 PROMPTS = ("consent", "intro", "repeat")
 TAKE_GAIN = {"soft": -4.0, "full": 3.0, "normal": 0.0}   # brief section 8
 # the "glue": soft 2:1 above -24 dBFS, plus a gentle downward step below -50 dBFS so the
@@ -228,16 +238,28 @@ def take_class(take):
 
 # ---------- the amorphous voice (brief section 5) ----------
 
-def _voice_chain(band, reverb):
-    """Everything after the pitch shift: steep phone band, glue, a small damp room."""
-    fx = ["sinc", f"{band[0]}-{band[1]}", *GLUE]
+def _voice_chain(band, reverb, ethereal=True):
+    """Everything after the pitch shift: band, glue, a slow shimmer, a large soft room.
+    The aim is ethereal, not "a man on the phone": nobody in particular, slightly far away."""
+    if ethereal:   # soft slopes, no brick wall (a hard cut rings), a dip where the
+        #            earpiece is harsh: a comfortable range, like Kesh's own intro
+        fx = ["highpass", str(band[0]), "lowpass", str(band[1]), "lowpass", str(band[1]),
+              "equalizer", "2700", "1.4q", "-4", "bass", "3", "220", *GLUE]
+    else:
+        fx = ["sinc", f"{band[0]}-{band[1]}", "bass", "3", "220", *GLUE]
+    if not ethereal:   # Kesh's own prompts: clear, just a touch of room
+        if reverb:
+            fx += ["pad", "0", "0.4", "reverb", str(reverb), "50", "40", "0", "0", "-10",
+                   "channels", "1"]
+        return fx
+    fx += ["chorus", "0.7", "0.8", "55", "0.25", "0.2", "2.0", "-s"]   # slow, light drift
     if reverb:
-        fx += ["pad", "0", "0.4", "reverb", str(reverb), "60", "40", "0", "0", "-10",
+        fx += ["pad", "0", "1.6", "reverb", str(reverb), "60", "100", "0", "35", "-1",
                "channels", "1"]
-    return fx + ["fade", "t", "0.01", "-0", "0.01"]
+    return fx
 
 
-def render_voice(prepared, dst, shifts, band, reverb, target_db, cfg, tmp):
+def render_voice(prepared, dst, shifts, band, reverb, target_db, cfg, tmp, ethereal=True):
     """A trimmed 24 kHz take -> pitch shift(s) -> chain -> matched to target_db."""
     tmp = Path(tmp)
     stem = Path(dst).stem
@@ -253,8 +275,26 @@ def render_voice(prepared, dst, shifts, band, reverb, target_db, cfg, tmp):
     if len(parts) > 1:   # "blend": the shifted voices mixed equally
         shifted = tmp / f"_pm_{stem}.wav"
         sox("-m", *parts, shifted)
+    if ethereal:   # the choir: no single person, age or gender
+        mixin = []
+        for i, (cents, vol, late_ms) in enumerate(CHOIR):
+            lay = tmp / f"_c{i}_{stem}.wav"
+            fx = (["pitch", str(cents)] if cents else []) + ["rate", str(RATE)]
+            if late_ms:
+                fx += ["pad", f"{late_ms / 1000:.3f}", "0"]
+            sox(shifted, lay, *fx)
+            mixin += ["-v", f"{vol}", lay]
+            parts.append(lay)
+        choir = tmp / f"_g_{stem}.wav"
+        sox("-m", *mixin, choir)
+        parts.append(shifted)
+        shifted = choir
     wet = tmp / f"_w_{stem}.wav"
-    sox(shifted, wet, *_voice_chain(band, reverb))
+    raw_wet = tmp / f"_r_{stem}.wav"
+    sox(shifted, raw_wet, *_voice_chain(band, reverb, ethereal))
+    # fades in their own pass: some sox builds cannot fade after chorus ("length unknown")
+    sox(raw_wet, wet, "fade", "t", "0.01", "-0", "0.01")
+    parts.append(raw_wet)
     match(wet, dst, target_db, cfg, tmp)
     for f in (*parts, shifted, wet):
         Path(f).unlink(missing_ok=True)
@@ -393,8 +433,8 @@ def build(assets, cfg, force=False, prompts_dir=PROMPTS_DIR):
         return trim(p)
 
     vs = voices(cfg)
-    band = ls.get("band_hz", [300, 2400])
-    reverb = ls.get("reverb", 18)
+    band = ls.get("band_hz", [200, 3000])
+    reverb = ls.get("reverb", 45)
     index = {}
     for src in lines:   # the listener's lines, in every voice
         line, take = parse_take(src.stem)
@@ -420,16 +460,14 @@ def build(assets, cfg, force=False, prompts_dir=PROMPTS_DIR):
         except SoxError as e:
             log.error("prompt %s: %s", src.name, e)
             continue
-        if name == "consent":
-            one = tmp / "consent.wav"
-            render_voice(dry, one, (0,), (200, 3800), 0, mx["voice_db"], cfg, tmp)
+        # every prompt is Kesh's own voice, unshifted: clear phone band, just a touch of room
+        one = tmp / f"{name}.wav"
+        render_voice(dry, one, (0,), (200, 3800), 0 if name == "consent" else 12,
+                     mx["voice_db"], cfg, tmp, ethereal=False)
         for v in vs:
             out = prompt_path(assets, v, name)
             out.parent.mkdir(parents=True, exist_ok=True)
-            if name == "consent":
-                shutil.copyfile(one, out)
-            else:
-                render_voice(dry, out, PRESETS[v], (300, 3000), reverb, mx["voice_db"], cfg, tmp)
+            shutil.copyfile(one, out)
 
     shutil.rmtree(tmp, ignore_errors=True)
     keyf.write_text(key)
