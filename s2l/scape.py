@@ -14,7 +14,8 @@ Nothing here is a fixed loop. Like AHG's engine it is built from:
     notes     far Dorian notes swelling up
     wild      snapping twigs, muffled crows
     creature  low growls from somewhere far off (with a twig now and then)
-    line      crosstalk murmurs, an exchange relay clicking
+    line      an exchange relay clicking (v3: the synthetic crosstalk murmur is gone;
+              the real murmur of past callers is its own mixer layer, s2l/murmur.py)
 - a scheduler: each event family fires at random intervals, sample-accurate inside the
   block, choosing a variant it has not just played.
 
@@ -34,7 +35,7 @@ FAMILIES = {
     "notes": [("note", 7, 15, (1, 0))],
     "wild": [("twig", 4, 12, (3, 1.5)), ("crow", 12, 28, (1, 0))],
     "creature": [("growl", 12, 28, (1, 0)), ("twig", 15, 35, (2, 1.0))],
-    "line": [("murmur", 12, 28, (1, 0)), ("relay", 25, 50, (1, 0))],
+    "line": [("relay", 25, 50, (1, 0))],
 }
 CORE = [("crackle", 8, 22, (1, 0))]
 

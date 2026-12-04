@@ -1,100 +1,87 @@
 #!/usr/bin/env python3
-"""Manage stored messages over SSH.
+"""Booth admin over SSH.
 
-  s2l-admin stats
-  s2l-admin list [--seeds]
-  s2l-admin play <id>          (through the handset; pauses the service while playing)
-  s2l-admin remove <id>        (moves message + raw into removed/; nothing hard-deleted)
-  s2l-admin seed add <file>    (processes a recording into seeds/ with the same chain)
-  s2l-admin export [out.tar.gz]
+  s2l-admin stats [--day YYYYMMDD]   today's funnel, times and endings (from the analytics)
+  s2l-admin export [out.tar.gz] [--audio]
+                                     tars the analytics folder plus sessions.csv; --audio adds
+                                     the session recordings
+  s2l-admin murmur status            murmur pool summary (python -m s2l.murmur status)
+  s2l-admin murmur rebuild           re-render every bed, e.g. after a recipe change
+                                     (python -m s2l.murmur build)
 """
 import argparse
 import os
-import random
 import subprocess
 import sys
 import tarfile
-import time
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
 APP = Path(os.path.realpath(__file__)).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
-from s2l import config, process  # noqa: E402
-from s2l.audio import resolve_device, wav_duration  # noqa: E402
-from s2l.store import Store, atomic_move, audio_files  # noqa: E402
+from s2l import config  # noqa: E402
+from s2l.analytics import Analytics  # noqa: E402
 
 DEFAULT_CFG = Path.home() / "speak2listen-data" / "config.toml"
+
+
+def fmt(s):
+    if s is None:
+        return "-"
+    return f"{s:.0f}s" if s < 60 else f"{int(s // 60)}m{round(s % 60):02d}s"
+
+
+def print_stats(d):
+    f = d["funnel"]
+    print(f"day {d['day']}: {d['pickups']} pickups, {d['starts']} started talking, "
+          f"{d['open']} in progress")
+    print("funnel:")
+    for k, v in f.items():
+        pct = f" ({100 * v / f['pickups']:.0f}%)" if f["pickups"] else ""
+        print(f"  {k:<12} {v:>5}{pct}")
+    print("times (median / longest):")
+    for k, v in d["times"].items():
+        print(f"  {k:<14} {fmt(v['median']):>8} / {fmt(v['max'])}")
+    print("endings:     " + ("  ".join(f"{k}={v}" for k, v in d["endings"].items()) or "none"))
+    print("stages:      " + ("  ".join(f"{k}:{v}" for k, v in d["stages"].items()) or "none"))
+    print("hung up at:  " + ("  ".join(f"{k}:{v}" for k, v in d["hangup_stage"].items()) or "none"))
+    print("by hour:     " + ("  ".join(f"{k}h:{v}" for k, v in d["by_hour"].items()) or "none"))
 
 
 def main():
     ap = argparse.ArgumentParser(prog="s2l-admin")
     ap.add_argument("--config", default=str(DEFAULT_CFG))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("stats")
-    p = sub.add_parser("list")
-    p.add_argument("--seeds", action="store_true")
-    p = sub.add_parser("play")
-    p.add_argument("id")
-    p = sub.add_parser("remove")
-    p.add_argument("id")
-    p = sub.add_parser("seed")
-    p.add_argument("action", choices=["add"])
-    p.add_argument("file")
+    p = sub.add_parser("stats")
+    p.add_argument("--day")
     p = sub.add_parser("export")
     p.add_argument("out", nargs="?")
+    p.add_argument("--audio", action="store_true")
+    p = sub.add_parser("murmur")
+    p.add_argument("action", choices=["status", "rebuild"])
+    p.add_argument("extra", nargs=argparse.REMAINDER)
     a = ap.parse_args()
 
-    cfg = config.load(a.config)
-    s = Store(cfg)
+    cfg = config.load(a.config if Path(a.config).exists() else None)
+    root = Path(cfg["paths"]["data_dir"])
+    an = Analytics(root)
 
     if a.cmd == "stats":
-        msgs = audio_files(s.messages)
-        seeds = list(s.seeds.glob("*.wav"))
-        mins = sum(wav_duration(p) for p in msgs) / 60
-        print(f"messages: {len(msgs)} ({mins:.1f} min)   seeds: {len(seeds)}   "
-              f"removed: {len(list(s.removed.glob('*.wav')))}")
-        print(f"plays recorded: {sum(s.plays.values())}   free: {s.free_mb() / 1000:.1f} GB")
-    elif a.cmd == "list":
-        d = s.seeds if a.seeds else s.messages
-        for p in sorted(audio_files(d)):
-            print(f"{p.stem}  {wav_duration(p):5.1f}s  plays={s.plays.get(p.stem, 0)}")
-    elif a.cmd == "play":
-        path = next((p for d in (s.messages, s.seeds) for p in audio_files(d)
-                     if p.stem == a.id), None)
-        if not path:
-            sys.exit(f"no message {a.id}")
-        dev = resolve_device(cfg["audio"]["playback_device"])
-        stopped = subprocess.run(["sudo", "systemctl", "stop", "speak2listen"]).returncode == 0
-        try:
-            dec = subprocess.Popen(["sox", "-V1", str(path), "-t", "wav", "-"],
-                                   stdout=subprocess.PIPE)   # .ogg / .opus -> aplay
-            subprocess.run(["aplay", "-q"] + (["-D", dev] if dev else []) + ["-"],
-                           stdin=dec.stdout)
-            dec.wait()
-        finally:
-            if stopped:
-                subprocess.run(["sudo", "systemctl", "start", "speak2listen"])
-    elif a.cmd == "remove":
-        print("moved to removed/" if s.remove(a.id) else f"no message {a.id}")
-    elif a.cmd == "seed":
-        src = Path(a.file)
-        tmp = s.tmp / f"seed-{datetime.now():%Y%m%d-%H%M%S}.wav"
-        process.sox(src, "-c", "1", "-b", "16", "-r", str(cfg["audio"]["record_rate"]), tmp)
-        prep = process.prepare_take(tmp, cfg, s.tmp)
-        if not prep["valid"]:
-            print("warning: under the minimum voiced length; adding anyway")
-        dst = s.seeds / f"{tmp.stem}.wav"
-        atomic_move(prep["processed"], dst)
-        tmp.unlink(missing_ok=True)
-        print(f"seed added: {dst.stem} ({wav_duration(dst):.1f}s)")
+        print_stats(an.daily(a.day))
     elif a.cmd == "export":
         out = Path(a.out or f"speak2listen-export-{datetime.now():%Y%m%d}.tar.gz")
-        with tarfile.open(out, "w:gz") as t:
-            for d in ("messages", "seeds", "state"):
-                t.add(s.root / d, arcname=d)
+        with tempfile.TemporaryDirectory() as tmp, tarfile.open(out, "w:gz") as t:
+            t.add(an.dir, arcname="analytics")
+            t.add(an.export_csv(Path(tmp) / "sessions.csv"), arcname="sessions.csv")
+            if a.audio and (root / "sessions").is_dir():
+                t.add(root / "sessions", arcname="sessions")
         print(f"wrote {out}")
+    elif a.cmd == "murmur":
+        verb = "build" if a.action == "rebuild" else "status"
+        sys.exit(subprocess.run([sys.executable, "-m", "s2l.murmur", verb] + a.extra,
+                                cwd=APP).returncode)
 
 
 if __name__ == "__main__":

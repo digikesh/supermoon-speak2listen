@@ -1,0 +1,19 @@
+[Unit]
+Description=Speak to Listen LED strip (supermoon 2026)
+# never give up restarting
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# root for the PWM driver (rpi_ws281x needs /dev/mem). With driver = "spi" this can be
+# User=ctxt with SupplementaryGroups=spi gpio instead.
+User=root
+Environment=PYTHONPATH=/home/ctxt/speak2listen
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m s2l.leds --config /home/ctxt/speak2listen-data/config.toml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

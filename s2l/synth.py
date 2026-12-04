@@ -1,10 +1,9 @@
-"""Synthesised booth sounds (numpy): the living ambience, deep drone tones, paddle thocks.
+"""Synthesised booth sounds (numpy): the live scape's sound bank and the pedal thocks.
 
 Tuning: D Dorian, open fifths and seconds, never a third; low register (D3 = 146.8 Hz).
 The earpiece cuts below ~180 Hz, so "deep" comes from low fundamentals whose harmonics
 (300-900 Hz) carry the pitch: the ear fills in the missing fundamental.
 """
-import math
 import wave
 
 import numpy as np
@@ -76,79 +75,12 @@ def drone(freqs, seconds, attack, release, harmonics=10, rolloff=1.4, detune=0.0
     return x / (np.max(np.abs(x)) + 1e-12)
 
 
-def pad(x, before=0.0, after=0.0):
-    return np.concatenate([np.zeros(int(before * RATE)), x, np.zeros(int(after * RATE))])
-
-
 def place(dst, x, at):
     i = int(at * RATE)
     m = min(len(x), len(dst) - i)
     if m > 0:
         dst[i:i + m] += x[:m]
     return dst
-
-
-# ---------- the tones (deep, droney; nothing rises to celebrate) ----------
-
-def tone_speak_now(seed=1):
-    """'After the tone': a low open fifth (D3 + A3) swelling up out of the line."""
-    rng = np.random.default_rng(seed)
-    x = drone([D3, A3], 1.7, 0.28, 1.0, glide=0.012, glide_s=0.3, seed=seed)  # settles down
-    x = x * np.linspace(1, 1, len(x))
-    br = bandnoise(len(x), 220, 1000, rng) * envelope(len(x), 0.2, 1.2) * 0.04
-    return pad(x + br, 0.02, 0.1)
-
-
-def tone_sent(seed=2):
-    """Sent: two low pulses that sink away (A3+D3, then D3+A2), the hiss carries it off."""
-    rng = np.random.default_rng(seed)
-    out = np.zeros(int(2.1 * RATE))
-    place(out, drone([D3, A3], 0.42, 0.04, 0.3, seed=seed) * 0.9, 0.0)
-    place(out, drone([A2, D3], 1.4, 0.05, 1.15, glide=-0.02, seed=seed + 1), 0.45)
-    hiss = bandnoise(len(out), 250, 1300, rng) * envelope(len(out), 0.6, 1.3) * 0.035
-    return out + hiss
-
-
-def tone_success(seed=3):
-    """Received: E3+B3 hangs for a breath, then settles into D3+A3 over a low D (a nod)."""
-    out = np.zeros(int(3.0 * RATE))
-    place(out, drone([E3, B3], 0.9, 0.3, 0.55, seed=seed) * 0.75, 0.0)
-    place(out, drone([D2, D3, A3], 2.4, 0.45, 1.6, rolloff=1.35, seed=seed + 1), 0.55)
-    return out
-
-
-def tone_error(seed=4):
-    """Lost: A2 against B-flat2 (a dark beating second), sinking, then the line thins."""
-    rng = np.random.default_rng(seed)
-    x = drone([A2, BB2], 2.5, 0.12, 1.5, rolloff=1.55, glide=-0.045, glide_s=2.5,
-              wobble=0.2, seed=seed)
-    gap = np.ones(len(x))
-    gap[int(1.6 * RATE):] = np.linspace(1, 0.2, len(x) - int(1.6 * RATE))
-    hiss = bandnoise(len(x), 220, 1100, rng) * 0.03 * gap
-    return pad(x + hiss, 0.02, 0.15)
-
-
-def tone_reply_arrives(seed=5):
-    """A stranger: a far line clicks in (crackle) and a distant E3+B3 drone swells up."""
-    rng = np.random.default_rng(seed)
-    out = np.zeros(int(2.8 * RATE))
-    cr = crackle(int(0.5 * RATE), rng, rate=40, burst=False, lo=300, hi=1500) * 0.25
-    place(out, cr, 0.0)
-    place(out, drone([E3, B3], 2.4, 0.9, 1.2, harmonics=6, top_hz=900, seed=seed) * 0.8, 0.3)
-    return out
-
-
-def tone_echo(seed=6):
-    """Only your echo: one low D3 that comes back three times, darker and further each time."""
-    out = np.zeros(int(2.0 * RATE))
-    for i in range(4):
-        x = drone([D3], 0.5, 0.03, 0.42, harmonics=8 - 2 * i, rolloff=1.2 + 0.25 * i, seed=seed)
-        place(out, x * (0.8 ** i) * (1 if i == 0 else 0.7), 0.36 * i)
-    return out
-
-
-TONES = {"tone_ready": tone_speak_now, "tone_sent": tone_sent, "success": tone_success,
-         "error": tone_error, "reply_arrives": tone_reply_arrives, "echo_cue": tone_echo}
 
 
 # ---------- paddle thocks ----------
@@ -191,78 +123,6 @@ def crackle(n, rng, rate=1.2, burst=True, lo=700, hi=3800):
     spec[(f < lo) | (f > hi)] = 0
     x = np.fft.irfft(spec, n)
     return x / (np.max(np.abs(x)) + 1e-12)
-
-
-def murmur(seconds, rng):
-    """Crosstalk: a far-off voice-like murmur (band noise moved at syllable rate)."""
-    n = int(seconds * RATE)
-    t = _t(seconds)
-    am = np.zeros(n)
-    for _ in range(4):
-        am += np.sin(2 * np.pi * rng.uniform(2.5, 6.0) * t + rng.uniform(0, 6))
-    am = np.clip(am / 2.5, 0, None) ** 1.5
-    x = bandnoise(n, 300, 2400, rng) * am * envelope(n, 0.8, 1.2)
-    return x
-
-
-def ambience(seconds, textures, seed=7, space=None):
-    """The open line, never silent: the keeper's textures, a slow breathing drone, far
-    notes now and then, crackle and distant crosstalk. Seamless loop of `seconds`.
-    space(x) -> x: optional reverb for the far notes and crosstalk (sox, in soundscape)."""
-    rng = np.random.default_rng(seed)
-    xf = 4.0
-    n = int((seconds + xf) * RATE)
-    t = np.arange(n) / RATE
-
-    def rms(x):
-        return np.sqrt(np.mean(x ** 2)) + 1e-12
-
-    # 1. textures (hiss / hum beds), tiled at different lengths so they never line up
-    tex = np.zeros(n)
-    for i, x in enumerate(textures):
-        if len(x):
-            rep = np.tile(x, n // len(x) + 2)
-            off = rng.integers(0, len(x))
-            tex += rep[off:off + n]
-    tex = tex / rms(tex) if np.any(tex) else bandnoise(n, 300, 3000, rng, brown=True)
-    # 2. the drone: D3, A3, D4, each breathing on its own slow cycle
-    dr = np.zeros(n)
-    for f, per in ((D3, 23.0), (A3, 31.0), (D4, 41.0), (E4, 53.0)):
-        part = drone([f], seconds + xf, 0, 0, harmonics=5, rolloff=1.6, top_hz=1200,
-                     wobble=0.0, seed=int(f))
-        dr += part * (0.55 + 0.45 * np.sin(2 * np.pi * t / per + rng.uniform(0, 6))) ** 2
-    dr /= rms(dr)
-    # 3. far notes: a soft Dorian note every 12-25 s, swelling in and out
-    tunes = np.zeros(n)
-    at = rng.uniform(2, 8)
-    while at < seconds:
-        f = DORIAN[rng.integers(0, len(DORIAN))]
-        d = rng.uniform(5.5, 9.0)
-        note = drone([f], d, d * 0.4, d * 0.5, harmonics=4, rolloff=1.8, top_hz=1300,
-                     seed=int(at * 100))
-        place(tunes, note * rng.uniform(0.6, 1.0), at)
-        at += rng.uniform(12, 25)
-    tunes /= np.max(np.abs(tunes)) + 1e-12
-    # 4. crackle and 5. crosstalk
-    cr = crackle(n, rng)
-    # (sparse layers are peak-normalised: matched by RMS they would poke out)
-    xt = np.zeros(n)
-    at = rng.uniform(10, 30)
-    while at < seconds:
-        place(xt, murmur(rng.uniform(2.5, 5.0), rng), at)
-        at += rng.uniform(35, 70)
-    xt /= np.max(np.abs(xt)) + 1e-12
-    far = tunes * 0.9 + xt * 0.45
-    if space is not None:
-        far = space(far)
-    mix = tex + dr * 10 ** (-7 / 20) + far + cr * 1.1
-    # seamless loop: the extra tail crossfades into the head
-    k = int(xf * RATE)
-    L = n - k
-    ramp = np.linspace(0, 1, k)
-    mix[:k] = mix[:k] * ramp + mix[L:] * (1 - ramp)
-    mix = mix[:L]
-    return mix / (np.max(np.abs(mix)) + 1e-12) * 0.5
 
 
 # ---------- the live scape's sound bank (AHG-style: a generative engine plays these) ----------
@@ -424,7 +284,6 @@ BANK = {
     "twig": (twig, 10, 35),
     "crow": (crow, 6, 70),
     "note": (None, 10, 75),     # far_note over the Dorian set
-    "murmur": (None, 5, 60),
     "crackle": (crackle_burst, 6, 20),
     "relay": (relay, 3, 30),
 }

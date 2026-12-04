@@ -1,11 +1,17 @@
 """Read-only status monitor: a tiny web page served by the booth itself.
 
-    http://<pi>:8080/            live page (polls /status.json twice a second)
-    http://<pi>:8080/status.json the same data as JSON
+    http://<pi>:8080/                          live page (polls /status.json twice a second)
+    http://<pi>:8080/status.json               the same data as JSON
+    http://<pi>:8080/sessions.csv?day=YYYYMMDD one row per session (?all=1 for every day)
 
-Shows numbers only: state, handset up/down, the last take's length/voice/verdict, message
-counts, disk, CPU temperature, and the service log. It never serves recordings and has
-no controls. Off with [status] enabled = false.
+Shows numbers only: the live state (state, stage, replies, LED level, echo and murmur on or
+off), handset up/down, today's analytics (funnel, times, endings, stages, pickups per hour),
+the murmur pool, disk, CPU temperature and the service log. It never serves audio and has no
+controls. Off with [status] enabled = false.
+
+The engine reports its live state by calling Status.set(state=..., stage=..., ...) whenever
+something changes; anything it never sets is read from the engine's attributes of the same
+name instead (state, state_t, call_t, stage, replies, led, echo, murmur, sid).
 """
 import collections
 import json
@@ -15,11 +21,14 @@ import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from .store import audio_files
+from .analytics import Analytics
 
 log = logging.getLogger("s2l.status")
 STARTED = time.time()
+LIVE = ("state", "stage", "replies", "led", "echo", "murmur", "sid")
 
 
 class LogTail(logging.Handler):
@@ -51,47 +60,99 @@ def _cpu_temp():
         return None
 
 
+def murmur_pool(data_dir):
+    """The murmur module's own pool summary, or None if it is missing or fails."""
+    try:
+        from . import murmur
+        return murmur.status(Path(data_dir))
+    except Exception as e:   # module not there yet, or no pool: the page just skips it
+        log.debug("murmur status unavailable: %s", e)
+        return None
+
+
 class Status:
-    def __init__(self, cfg, engine, store, hook, tail):
-        self.cfg, self.engine, self.store, self.hook, self.tail = cfg, engine, store, hook, tail
+    def __init__(self, cfg, engine=None, store=None, hook=None, tail=None, analytics=None):
+        self.engine, self.hook, self.tail = engine, hook, tail
+        self.data_dir = Path(cfg["paths"]["data_dir"])
+        self.analytics = analytics or Analytics(self.data_dir)
+        self.live = {}
+        self._mu = threading.Lock()
+        self._cache = {}   # name -> (time, value), so twice-a-second polling stays cheap
+
+    def set(self, **fields):
+        """Called by the engine: any of state, stage, replies, led (0..1), echo, murmur
+        (True/False), sid. A new state also restarts the "in this state for" clock."""
+        now = time.monotonic()
+        with self._mu:
+            if "state" in fields and fields["state"] != self.live.get("state"):
+                self.live["state_t"] = now
+                if fields["state"] == "IDLE":
+                    self.live["call_t"] = None
+                elif self.live.get("state") in (None, "IDLE"):
+                    self.live["call_t"] = now
+            self.live.update(fields)
+
+    def _get(self, k, default=None):
+        with self._mu:
+            if k in self.live:
+                return self.live[k]
+        return getattr(self.engine, k, default)
+
+    def _cached(self, name, max_age, fn):
+        t, v = self._cache.get(name, (0, None))
+        if time.monotonic() - t > max_age:
+            try:
+                v = fn()
+            except Exception as e:
+                log.warning("status %s failed: %s", name, e)
+                v = None
+            self._cache[name] = (time.monotonic(), v)
+        return v
 
     def snapshot(self):
-        e, st = self.engine, self.store
         now = time.monotonic()
-        state, since = getattr(e, "state", "IDLE"), getattr(e, "state_t", now)
         try:
             pressed = self.hook.read_pressed()
         except Exception:
             pressed = None
-        msgs = sorted(p.name for p in audio_files(st.messages))
-        today = time.strftime("%Y%m%d")
-        du = shutil.disk_usage(st.root)
-        return {
+        call_t = self._get("call_t")
+        try:
+            free_mb = shutil.disk_usage(self.data_dir).free // (1024 * 1024)
+        except OSError:
+            free_mb = None
+        snap = {k: self._get(k) for k in LIVE}
+        snap.update({
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "state": state,
-            "state_s": round(now - since, 1),
-            "call_s": round(now - e.call_t, 1) if getattr(e, "call_t", None) else None,
+            "state": snap["state"] or "IDLE",
+            "state_s": round(now - self._get("state_t", now), 1),
+            "call_s": round(now - call_t, 1) if call_t else None,
             "handset": None if pressed is None else ("down" if pressed else "up"),
-            "last_take": getattr(e, "last_take", None),
-            "calls_today": getattr(e, "calls_today", 0),
-            "messages": len(msgs),
-            "messages_today": sum(1 for m in msgs if m.startswith(today)),
-            "seeds": len(list(st.seeds.glob("*.wav"))),
-            "free_mb": du.free // (1024 * 1024),
+            "today": self._cached("today", 5, self.analytics.daily),
+            "pool": self._cached("pool", 30, lambda: murmur_pool(self.data_dir)),
+            "free_mb": free_mb,
             "cpu_c": _cpu_temp(),
             "uptime_s": int(time.time() - STARTED),
-            "min_length_s": self.cfg["message"]["min_length_s"],
-            "log": self.tail.tail(),
-        }
+            "log": self.tail.tail() if self.tail else [],
+        })
+        return snap
 
 
 def serve(status, host="0.0.0.0", port=8080):
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.startswith("/status.json"):
-                body = json.dumps(status.snapshot()).encode()
+            url = urlsplit(self.path)
+            q = parse_qs(url.query)
+            if url.path == "/status.json":
+                body = json.dumps(status.snapshot(), default=str).encode()
                 ctype = "application/json"
-            elif self.path in ("/", "/index.html"):
+            elif url.path == "/sessions.csv":
+                day = (q.get("day") or [None])[0]
+                if day and not (day.isdigit() and len(day) == 8):
+                    self.send_error(400)
+                    return
+                body = status.analytics.sessions_csv(day, all_days="all" in q).encode()
+                ctype = "text/csv; charset=utf-8"
+            elif url.path in ("/", "/index.html"):
                 body, ctype = PAGE.encode(), "text/html; charset=utf-8"
             else:
                 self.send_error(404)
@@ -99,6 +160,9 @@ def serve(status, host="0.0.0.0", port=8080):
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
+            if ctype.startswith("text/csv"):
+                name = "sessions-all.csv" if "all" in q else f"sessions-{day or time.strftime('%Y%m%d')}.csv"
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -143,8 +207,13 @@ h1{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute
 #log{margin-top:12px;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
 max-height:46vh;overflow:auto;white-space:pre-wrap}
 #log .WARNING{color:var(--warn)}#log .ERROR{color:var(--rec)}#log .t{color:var(--mute)}
+.two{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:12px}
+table{width:100%;border-collapse:collapse;margin-top:6px;font-variant-numeric:tabular-nums}
+td{padding:2px 0;border-bottom:1px solid var(--line)}td+td{text-align:right}
+a{color:var(--mute)}.bar{height:6px;background:var(--line);border-radius:3px;margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--call)}
 .stale{position:fixed;top:0;left:0;right:0;background:var(--rec);color:#fff;text-align:center;padding:6px;display:none}
-@media (max-width:700px){.top{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.sname{font-size:26px}}
+@media (max-width:700px){.top{grid-template-columns:1fr}.grid{grid-template-columns:repeat(2,1fr)}.two{grid-template-columns:1fr}.sname{font-size:26px}}
 </style></head><body>
 <div class="stale" id="stale">Lost contact with the booth: retrying…</div>
 <main>
@@ -156,26 +225,38 @@ max-height:46vh;overflow:auto;white-space:pre-wrap}
   <div class="sub" id="call"></div></div>
 </div>
 <div class="grid">
- <div class="card"><div class="k">Last take</div><div class="v" id="lt">-</div><div class="sub" id="ltsub"></div></div>
- <div class="card"><div class="k">Messages</div><div class="v" id="msgs">-</div><div class="sub" id="msub"></div></div>
- <div class="card"><div class="k">Calls today</div><div class="v" id="calls">-</div><div class="sub" id="seeds"></div></div>
+ <div class="card"><div class="k">Stage</div><div class="v" id="stage">-</div><div class="sub" id="replies"></div></div>
+ <div class="card"><div class="k">Light</div><div class="v" id="led">-</div><div class="bar"><i id="ledbar"></i></div></div>
+ <div class="card"><div class="k">Echo · murmur</div><div class="v" id="em">-</div><div class="sub" id="sid"></div></div>
  <div class="card"><div class="k">Pi</div><div class="v" id="temp">-</div><div class="sub" id="pi"></div></div>
+</div>
+<h1 style="margin-top:22px">Today <span id="day"></span> · <a href="sessions.csv" id="csv">sessions.csv</a> · <a href="sessions.csv?all=1">all days</a></h1>
+<div class="grid">
+ <div class="card"><div class="k">Pickups</div><div class="v" id="pick">-</div><div class="sub" id="pick2"></div></div>
+ <div class="card"><div class="k">Started talking</div><div class="v" id="starts">-</div><div class="sub" id="starts2"></div></div>
+ <div class="card"><div class="k">Session length</div><div class="v" id="dur">-</div><div class="sub" id="dur2"></div></div>
+ <div class="card"><div class="k">Murmur pool</div><div class="v" id="pool">-</div><div class="sub" id="pool2"></div></div>
+</div>
+<div class="two">
+ <div class="card"><div class="k">Funnel</div><table id="funnel"></table></div>
+ <div class="card"><div class="k">Times (median · longest)</div><table id="times"></table></div>
+ <div class="card"><div class="k">Furthest stage · hung up at</div><table id="stages"></table></div>
+ <div class="card"><div class="k">Endings · pickups per hour</div><table id="ends"></table></div>
 </div>
 <div class="card" style="margin-top:12px"><div class="k">Log</div><div id="log"></div></div>
 </main>
 <script>
-const C={IDLE:'idle',HANGUP:'idle',CALL:'call',LEAD_IN:'call',GREETING:'call',HOLD_HINT:'warn',RELEASED:'call',
-RECORDING:'rec',SENT:'wait',VOID_WAIT:'wait',OUTRO:'play',REPLY:'play',ECHO:'play',NOTHING:'warn',PARKED:'idle',
-NUDGE:'warn',FAULT:'warn',WAIT_NOTE:'call',PRESSED:'call'};
-const L={IDLE:'Waiting for a visitor',HANGUP:'Hung up',CALL:'Picked up',LEAD_IN:'Void fading in',GREETING:'Playing intro',
-HOLD_HINT:'“Release the paddle”',RELEASED:'Paddle released',RECORDING:'Recording a message',SENT:'Message sent',
-VOID_WAIT:'In the void (processing)',OUTRO:'Playing outro',REPLY:'Playing a stranger’s message',ECHO:'Playing their echo',
-NOTHING:'Nothing to play',PARKED:'Handset left off: parked',NUDGE:'Speaking a nudge',
-FAULT:'Call failed: holding the line until hang-up',
-WAIT_NOTE:'Line open: waiting for a paddle press',PRESSED:'Paddle pressed: new note'};
+const C={IDLE:'idle',CONSENT:'call',INTRO:'call',WAIT_PRESS:'wait',TALKING:'rec',ECHO_MURMUR:'play',PARKED:'idle',RESET:'warn'};
+const L={IDLE:'Waiting for a visitor',CONSENT:'Playing the consent line',INTRO:'Playing intro',
+WAIT_PRESS:'Waiting for a paddle press',TALKING:'In conversation with the listener',
+ECHO_MURMUR:'Hearing their echo and the murmur',PARKED:'Handset left off: parked',RESET:'Hung up: resetting'};
+const FN={pickups:'Picked up',consent:'Heard consent line',heard_intro:'Heard whole intro',pressed:'Pressed',spoke:'Spoke',
+stage_5:'Reached stage 5',stage_9:'Reached stage 9 (dark)',echo_30s:'Stayed in echo > 30 s'};
+const TN={session_s:'Session',press_delay_s:'Press delay',talk_s:'Talk time',echo_s:'In the echo'};
 const $=id=>document.getElementById(id);
-const fmt=s=>s==null?'':s<60?s.toFixed(0)+' s':Math.floor(s/60)+' min '+Math.round(s%60)+' s';
-const esc=t=>t.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const fmt=s=>s==null?'-':s<60?s.toFixed(0)+' s':Math.floor(s/60)+' min '+Math.round(s%60)+' s';
+const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const rows=o=>Object.entries(o||{}).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')||'<tr><td class=mute>none yet</td></tr>';
 let fails=0,stick=true;$('log').addEventListener('scroll',e=>{const l=e.target;stick=l.scrollTop+l.clientHeight>=l.scrollHeight-20});
 async function tick(){
  try{const r=await fetch('status.json',{cache:'no-store'});const d=await r.json();fails=0;$('stale').style.display='none';
@@ -183,11 +264,24 @@ async function tick(){
   $('state').textContent=d.state;$('ssub').textContent=(L[d.state]||'')+' · '+fmt(d.state_s);
   $('hs').textContent=d.handset==null?'?':d.handset==='up'?'UP':'DOWN';$('hs').className='big '+(d.handset==='up'?'ok':'mute');
   $('call').textContent=d.call_s!=null?'in call for '+fmt(d.call_s):'no call';
-  const t=d.last_take;if(t){$('lt').innerHTML=t.stored?'<span class=ok>saved</span>':'<span class=bad>discarded</span>';
-   $('ltsub').textContent=`${t.length_s!=null?t.length_s.toFixed(1)+' s':''} · voice ${t.voiced_s!=null?t.voiced_s.toFixed(1)+' s':'?'}`+(t.why?` · ${t.why}`:'')+` · ${t.at}`;}
-  $('msgs').textContent=d.messages;$('msub').textContent=`${d.messages_today} today`+(d.min_length_s>0?` · min ${d.min_length_s} s`:'');
-  $('calls').textContent=d.calls_today;$('seeds').textContent=`${d.seeds} seeds`;
-  $('temp').textContent=d.cpu_c!=null?d.cpu_c+' °C':'-';$('pi').textContent=`${(d.free_mb/1024).toFixed(1)} GB free · up ${fmt(d.uptime_s)}`;
+  $('stage').textContent=d.stage??'-';$('replies').textContent=d.replies!=null?d.replies+' replies so far':'';
+  const led=d.led==null?null:Math.round(d.led*100);$('led').textContent=led==null?'-':led+' %';$('ledbar').style.width=(led||0)+'%';
+  $('em').innerHTML=(d.echo?'<span class=ok>echo</span>':'<span class=mute>echo</span>')+' · '+(d.murmur?'<span class=ok>murmur</span>':'<span class=mute>murmur</span>');
+  $('sid').textContent=d.sid?'session '+d.sid:'';
+  $('temp').textContent=d.cpu_c!=null?d.cpu_c+' °C':'-';$('pi').textContent=`${d.free_mb!=null?(d.free_mb/1024).toFixed(1)+' GB free · ':''}up ${fmt(d.uptime_s)}`;
+  const t=d.today;if(t){$('day').textContent=t.day;$('csv').href='sessions.csv?day='+t.day;
+   $('pick').textContent=t.pickups;$('pick2').textContent=t.open?t.open+' in progress':'';
+   $('starts').textContent=t.starts;$('starts2').textContent=t.pickups?Math.round(100*t.starts/t.pickups)+' % of pickups':'';
+   $('dur').textContent=fmt(t.median_duration_s);$('dur2').textContent='median · longest '+fmt(t.times.session_s.max);
+   $('funnel').innerHTML=Object.entries(t.funnel).map(([k,v])=>`<tr><td>${FN[k]||k}</td><td>${v}</td></tr>`).join('');
+   $('times').innerHTML=Object.entries(t.times).map(([k,v])=>`<tr><td>${TN[k]||k}</td><td>${fmt(v.median)} · ${fmt(v.max)}</td></tr>`).join('');
+   const hs=t.hangup_stage||{};$('stages').innerHTML='<tr><td class=mute>stage</td><td class=mute>reached</td><td class=mute>hung up</td></tr>'+
+    [...new Set([...Object.keys(t.stages),...Object.keys(hs)])].map(k=>`<tr><td>${k}</td><td>${t.stages[k]||0}</td><td>${hs[k]||0}</td></tr>`).join('');
+   $('ends').innerHTML=rows(t.endings)+'<tr><td colspan=2 class=mute>per hour</td></tr>'+rows(t.by_hour);}
+  const p=d.pool,mb=t&&t.murmur_bed,mi=t&&t.murmur_ingest;
+  $('pool').textContent=p&&p.fragments!=null?p.fragments+' fragments':'-';
+  $('pool2').textContent=[p&&p.sessions!=null?p.sessions+' sessions':'',p&&p.beds!=null?p.beds+' beds':'',
+   mi?'ingest '+mi.ts.slice(11,16):'',mb?'check '+mb.check:''].filter(Boolean).join(' · ');
   const lg=$('log');lg.innerHTML=d.log.map(l=>`<div class="${l[1]}"><span class=t>${l[0]}</span> ${esc(l[2])}: ${esc(l[3])}</div>`).join('');
   if(stick)lg.scrollTop=lg.scrollHeight;
  }catch(e){if(++fails>3)$('stale').style.display='block'}

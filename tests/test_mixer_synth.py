@@ -1,5 +1,9 @@
+import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,12 +21,6 @@ def centroid(x):
 
 
 class SynthTests(unittest.TestCase):
-    def test_tones_are_deep(self):
-        for name, fn in synth.TONES.items():
-            x = fn()
-            self.assertLess(centroid(x), 750, name)      # old beeps: 880-1568 Hz sines
-            self.assertGreater(len(x) / RATE, 1.2, name)  # droney, not a blip
-
     def test_thocks_are_low_and_immediate(self):
         for down in (True, False):
             x = synth.thock(down, seed=3)
@@ -30,17 +28,6 @@ class SynthTests(unittest.TestCase):
             e = np.cumsum(x ** 2) / np.sum(x ** 2)
             self.assertGreater(e[int(0.03 * RATE)], 0.6)   # most energy in the first 30 ms
             self.assertGreater(np.max(np.abs(x[:int(0.004 * RATE)])), 0.3)  # hits at once
-
-    def test_ambience_never_drops_out_and_loops(self):
-        rng = np.random.default_rng(0)
-        tex = [synth.bandnoise(RATE * 7, 300, 3000, rng) * 0.1]
-        x = synth.ambience(40, tex)
-        self.assertAlmostEqual(len(x) / RATE, 40, delta=0.01)
-        fr = np.sqrt(np.mean(x[:len(x) // 1200 * 1200].reshape(-1, 1200) ** 2, axis=1))
-        med = np.median(fr)
-        self.assertGreater(fr.min(), med * 10 ** (-12 / 20))  # never dips >12 dB: no silence
-        jump = abs(x[-1] - x[0])
-        self.assertLess(jump, 6 * np.std(np.diff(x)))       # loop seam like any sample step
 
 
 class MixerTests(unittest.TestCase):
@@ -122,6 +109,126 @@ class MixerTests(unittest.TestCase):
             m.mix_block()
         self.assertEqual(h.poll(), 0)
 
+    def test_play_gain_times_and_kill_fade(self):
+        m = mixer.Mixer("null")
+        p = self.wav("one.wav", np.ones(RATE) * 0.5)
+        m.voices.append(mixer.Voice(mixer.load(p), mixer.db(-6.0)))
+        a = np.frombuffer(m.mix_block(), dtype="<i2") / 32768
+        self.assertAlmostEqual(float(a.mean()), 0.25, delta=0.01)      # the gain offset
+        h = mixer.Voice(np.ones(RATE, dtype=np.float32) * 0.2)
+        self.assertIsNone(h.started)
+        t0 = time.monotonic()
+        m.voices = [h]
+        m.mix_block()
+        self.assertGreaterEqual(h.started, t0)                           # reported start
+        h.kill(fade_s=0.05)                                              # a slower fade
+        blocks = 0
+        while h.poll() is None:
+            m.mix_block()
+            blocks += 1
+        self.assertEqual(blocks, 5)                                      # 50 ms of fade
+        self.assertGreaterEqual(h.ended, h.started)
+
+    def test_murmur_layer_loops_crossfades_and_stops(self):
+        t = np.arange(RATE * 4) / RATE
+        a = self.wav("a.wav", np.sin(2 * np.pi * 300 * t) * 0.3)
+        b = self.wav("b.wav", np.sin(2 * np.pi * 700 * t) * 0.3)
+
+        def level(x, hz):
+            x = np.frombuffer(x, dtype="<i2") / 32768
+            return abs(np.dot(x, np.exp(-2j * np.pi * hz * np.arange(len(x)) / RATE))) / len(x)
+
+        m = mixer.Mixer("null")
+        m.murmur_bed([a, b], start_s=0.5, xfade_s=0.5)
+        self.assertLess(self.rms(m.mix_block()), 1e-4)                   # silent until a gain
+        m.murmur_gain(-6.0, ramp_s=0.1)
+        for _ in range(20):
+            m.mix_block()
+        blk = b"".join(m.mix_block() for _ in range(10))
+        self.assertAlmostEqual(self.rms(blk), 0.3 / np.sqrt(2) * 0.5, delta=0.01)
+        self.assertGreater(level(blk, 300), 10 * level(blk, 700))
+        for _ in range(350):                                             # past the end of a
+            m.mix_block()
+        blk = b"".join(m.mix_block() for _ in range(10))
+        self.assertGreater(level(blk, 700), 10 * level(blk, 300))        # now on bed b
+        self.assertGreater(self.rms(blk), 0.08)                          # no gap at the seam
+        m.murmur_stop(fade_s=0.1)
+        for _ in range(12):
+            m.mix_block()
+        self.assertEqual(self.rms(m.mix_block()), 0.0)
+        self.assertEqual(m.beds, [])
+
+    def test_echo_layer_reads_the_mic_pipe(self):
+        class Half:                      # stands in for s2l.echo.Echo
+            trips = 0
+
+            def process(self, x, speaking=None):
+                return x * 0.5
+
+        m = mixer.Mixer("null")
+        r, w = os.pipe()
+        m.live(r, 48000)
+        m.echo = Half()
+        t = np.arange(48000 // 2) / 48000
+        tone = np.sin(2 * np.pi * 1000 * t) * 0.4 + np.sin(2 * np.pi * 15000 * t) * 0.4
+        out = []
+        for i in range(0, len(tone), 960):                               # 20 ms bursts
+            os.write(w, (tone[i:i + 960] * 32767).astype("<i2").tobytes())
+            out += [m.mix_block(), m.mix_block()]
+        x = np.frombuffer(b"".join(out[10:]), dtype="<i2") / 32768
+        s = np.abs(np.fft.rfft(x))
+        f = np.fft.rfftfreq(len(x), 1 / RATE)
+        k1 = s[np.argmin(abs(f - 1000))]
+        self.assertAlmostEqual(k1 / len(x) * 2, 0.2, delta=0.03)        # 1 kHz, halved
+        self.assertLess(s[np.argmin(abs(f - 9000))], k1 / 100)           # 15 kHz not aliased
+        os.close(w)
+        for _ in range(5):
+            m.mix_block()
+        self.assertIsNone(m.mic_fd)                                      # EOF closes it
+
+    def test_echo_off_or_missing_is_silent(self):
+        from s2l import config
+        m = mixer.Mixer("null", cfg=config.load(None))   # echo not measured: refuses to run
+        r, w = os.pipe()
+        m.live(r, 24000)
+        self.assertIsNone(m.echo)
+        os.write(w, (np.ones(4800) * 9000).astype("<i2").tobytes())
+        self.assertEqual(self.rms(b"".join(m.mix_block() for _ in range(30))), 0.0)
+        os.close(w)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("python3"), "linux")
+    def test_client_passes_the_mic_pipe_to_the_mixer_process(self):
+        from s2l import config, echo
+        cfg = config.load(None)
+        cfg.setdefault("echo", {}).update(enabled=True, coupling_db=-40.0)
+        if not echo.Echo(cfg, RATE).enabled():
+            self.skipTest("echo refuses this config")
+        out = self.d / "out.raw"
+        pace = ("import sys,time\nf=open(sys.argv[1],'wb')\nt=time.monotonic()\n"
+                "while True:\n d=sys.stdin.buffer.read(480)\n if not d: break\n"
+                " f.write(d); f.flush(); t+=0.01; time.sleep(max(0,t-time.monotonic()))\n")
+        c = mixer.MixerClient(device="null", sink_cmd=["python3", "-c", pace, str(out)],
+                              cfg=cfg, lead_ms=20)
+        try:
+            r, w = os.pipe()
+            self.assertTrue(c.live(r, 24000))
+            os.close(r)
+            c.echo_speaking(True)
+            c.echo_gain(0.0, 0.0)
+            time.sleep(0.3)
+            n0 = out.stat().st_size if out.exists() else 0
+            t = np.arange(RATE // 50) / RATE
+            blk = (np.sin(2 * np.pi * 800 * t) * 0.3 * 32767).astype("<i2").tobytes()
+            for _ in range(60):                                          # 1.2 s of speech
+                os.write(w, blk)
+                time.sleep(0.02)
+            time.sleep(0.5)
+            x = np.frombuffer(out.read_bytes()[n0 // 2 * 2:], dtype="<i2") / 32768
+            self.assertGreater(np.sqrt(np.mean(x ** 2)), 0.003)         # the echo came back
+            os.close(w)
+        finally:
+            c.close()
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -134,7 +241,7 @@ class ScapeTests(unittest.TestCase):
         for root, freqs in synth.DRONE_ROOTS.items():
             b[f"drone_{root}"] = [synth.drone_loop(f, 3.0 + i, seed=i) * 0.02
                                   for i, f in enumerate(freqs)]
-        for kind in ("note", "twig", "crow", "growl", "murmur", "relay", "crackle"):
+        for kind in ("note", "twig", "crow", "growl", "relay", "crackle"):
             b[kind] = [np.ones(RATE // 2, dtype=np.float32) * 0.05 for _ in range(3)]
         return {k: [np.asarray(x, dtype=np.float32) for x in v] for k, v in b.items()}
 
@@ -151,6 +258,10 @@ class ScapeTests(unittest.TestCase):
         fired = [w for _, w in s.log if not w[0] in "+-r"]
         self.assertGreater(len(fired), 20)
         self.assertIn("crackle", fired)
+        self.assertNotIn("murmur", fired)                                 # crosstalk guest is off
+        self.assertFalse(any(k == "murmur" for f in __import__("s2l.scape").scape.FAMILIES.values()
+                             for k, *_ in f))
+        self.assertNotIn("murmur", synth.BANK)
 
     def test_loops_are_seamless(self):
         for x in (synth.drone_loop(synth.D3, 5.0, seed=1),

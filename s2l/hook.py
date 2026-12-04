@@ -1,4 +1,4 @@
-"""Hook switch: one switch, three meanings (pickup, send tap, hang-up).
+"""Hook switch: one switch, three meanings (pickup, press, hang-up).
 
 The switch is PRESSED while the handset rests on the cradle.
 HookClassifier is pure logic fed with (pressed, time) samples so it can be unit tested.
@@ -17,6 +17,12 @@ With reset_ms (docs/design.md section 3.9) a long press has two stages:
 - hold   : held >= hangup_ms (same settle rules as the hang-up below): HOLD, t = press start.
            Letting go before reset_ms: RELEASE. The call decides what a hold means.
 - hangup : held >= reset_ms: HANGUP (the reset). A handset on the cradle simply stays down.
+
+v3 (brief section 2.1): a hand holding the pedal looks exactly like the handset on it, so
+the reset also needs silence. keep_alive(t), called when close speech is heard during a
+hold, moves the start of the reset timer to t: a visitor can hold the pedal and talk for
+minutes. reset_max_ms, measured from the real press and never moved, hangs up anyway
+(a loud hall the resting handset keeps hearing). 0 = off.
 
 Paddle spam (docs/design.md section 3.3): pumping the paddle must do nothing.
 - a merged press of more than ROCK_PRESSES presses is a burst, not a rocking handset: it
@@ -50,7 +56,8 @@ class HookClassifier:
     def __init__(self, debounce_ms=20, pickup_ms=80, min_tap_ms=40, hangup_ms=1200,
                  tap_confirm_ms=350, initial_pressed=True, t0=0.0, resume_offhook=False,
                  call_offhook=False,
-                 hangup_settle_ms=400, spam_presses=4, tap_quiet_ms=800, reset_ms=0):
+                 hangup_settle_ms=400, spam_presses=4, tap_quiet_ms=800, reset_ms=0,
+                 reset_max_ms=0, reset_needs_silence=True):
         self.debounce = debounce_ms / 1000
         self.pickup = pickup_ms / 1000
         self.min_tap = min_tap_ms / 1000
@@ -59,6 +66,11 @@ class HookClassifier:
         self.settle = min(hangup_settle_ms, hangup_ms) / 1000
         self.spam = spam_presses       # 0 = off
         self.reset = reset_ms / 1000 if reset_ms and reset_ms > hangup_ms else None
+        # the backstop only means something when it is longer than the reset itself
+        self.reset_max = (reset_max_ms / 1000 if self.reset and reset_max_ms
+                          and reset_max_ms > reset_ms else None)
+        self.needs_silence = reset_needs_silence
+        self.alive_t = None   # last close speech heard during this hold (keep_alive)
         self.holding = False  # HOLD sent for the current press, no RELEASE/HANGUP yet
         self.quiet = tap_quiet_ms / 1000
         self.presses = 1     # presses merged into the current one
@@ -87,6 +99,13 @@ class HookClassifier:
             else:  # handset left off at boot: ignore until a full hang-up press
                 self.stale = True
 
+    def keep_alive(self, t):
+        """Close speech heard at t while the pedal is down: restart the reset timer from t.
+        Ignored when the pedal is up, after the hang-up, or without the reset stage."""
+        if (self.reset and self.needs_silence and self.stable and not self.hung
+                and self.press_t is not None and t >= self.press_t):
+            self.alive_t = t if self.alive_t is None else max(self.alive_t, t)
+
     def update(self, pressed, t):
         events = []
         if self.pending_resume:
@@ -102,6 +121,7 @@ class HookClassifier:
             edge_t = self.raw_since
             if self.stable:  # press edge
                 self.down_t = edge_t
+                self.alive_t = None
                 if self.pending_tap is not None:
                     # re-pressed inside the confirm window: same press continues
                     self.press_t = self.pending_tap[0]
@@ -134,8 +154,7 @@ class HookClassifier:
                 self.holding = True
                 if self.offhook:
                     events.append(Event(HOLD, self.press_t))
-            elif (not self.hung and settled
-                    and t - self.press_t >= (self.reset or self.hangup)):
+            elif not self.hung and settled and self._due(t):
                 self.hung = True
                 self.holding = False
                 if self.offhook:
@@ -158,6 +177,14 @@ class HookClassifier:
                 self.offhook = True
                 events.append(Event(PICKUP, t))
         return events
+
+
+    def _due(self, t):
+        """Has the current press lasted long enough to be a hang-up?"""
+        if self.reset_max and t - self.press_t >= self.reset_max:
+            return True   # the backstop: whatever was heard
+        start = self.press_t if self.alive_t is None else max(self.press_t, self.alive_t)
+        return t - start >= (self.reset or self.hangup)
 
 
 class _PollingHook:
@@ -190,7 +217,9 @@ class _PollingHook:
                                   hangup_settle_ms=h.get("hangup_settle_ms", 400),
                                   spam_presses=h.get("spam_presses", 4),
                                   tap_quiet_ms=h.get("tap_quiet_ms", 800),
-                                  reset_ms=h.get("reset_ms", 0))
+                                  reset_ms=h.get("reset_ms", 0),
+                                  reset_max_ms=h.get("reset_max_ms", 0),
+                                  reset_needs_silence=h.get("reset_needs_silence", True))
         if not first:
             log.warning("handset off the hook at start: %s",
                         "resuming the call" if self.resume_offhook
@@ -242,6 +271,12 @@ class _PollingHook:
                             "or hook-switch wire broken?", warn_after // 60)
                 warn_after += 3600
             time.sleep(period)
+
+    def keep_alive(self, t):
+        """Close speech heard during a hold (called by the engine): see HookClassifier."""
+        clf = getattr(self, "clf", None)
+        if clf is not None:
+            clf.keep_alive(t)
 
     def stop(self):
         self._stop.set()
@@ -332,12 +367,15 @@ class GpioHook(_PollingHook):
 
 
 class MockHook(_PollingHook):
-    """Keyboard-driven switch: u = pick up, t = tap, h = hang up, q = quit."""
+    """Keyboard-driven switch: u = pick up (pedal up), t = press and release,
+    h = pedal down (hang up, or a hold if released within reset_ms), q = quit.
+    Any other key goes to on_key (main.py: s = start / stop talking into the mock mic)."""
 
     def __init__(self, cfg, events, interactive=True, resume_offhook=False):
         super().__init__(cfg, events, resume_offhook)
         self.pressed = True
         self.interactive = interactive
+        self.on_key = None
 
     def read_pressed(self):
         return self.pressed
@@ -359,7 +397,8 @@ class MockHook(_PollingHook):
         self.pressed = True
 
     def _keys(self):
-        print("mock hook: u=pick up  t=tap(send)  h=hang up  q=quit", flush=True)
+        print("mock hook: u=pick up / pedal up  t=press+release  h=pedal down (hang up)  "
+              "s=talk on/off  q=quit", flush=True)
         for line in sys.stdin:
             k = line.strip().lower()
             if k == "u":
@@ -371,3 +410,5 @@ class MockHook(_PollingHook):
             elif k == "q":
                 self.events.put(Event("quit", time.monotonic()))
                 return
+            elif k and self.on_key:
+                self.on_key(k)

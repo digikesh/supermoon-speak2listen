@@ -1,5 +1,10 @@
-"""Audio I/O: arecord/aplay on a USB card, or a mock backend for testing."""
+"""Audio I/O: arecord/aplay on a USB card, or a mock backend for testing.
+
+With [audio] mixer on (the booth), everything to the earpiece goes through one mixer
+process (s2l/mixer.py); the layer calls below (echo_*, murmur_*, hush) only work then.
+"""
 import logging
+import os
 import re
 import shutil
 import signal
@@ -95,17 +100,21 @@ class AlsaAudio:
             self.mixer = MixerClient(device=self.playback, fx=earpiece_fx(self.cfg),
                                      lead_ms=a.get("mixer_lead_ms", 20),
                                      buffer=a.get("mixer_buffer", 256),
-                                     duck_db=self.cfg["mix"]["ambience_duck_db"])
+                                     duck_db=self.cfg["mix"].get("ambience_duck_db", -8.0),
+                                     cfg=self.cfg)
         return ok
 
     def alive(self):
         """False once the mixer process has died: nothing restarts it but the service."""
         return self.mixer is None or self.mixer.proc.is_alive()
 
-    def play(self, path, duck=False):
-        """duck: a voice; the ambience dips under it (mixer only)."""
+    def play(self, path, duck=False, gain_db=0.0):
+        """Play a file once; returns a handle: poll() (None while playing, 0 done, 1 failed),
+        kill(fade_s), and (mixer only) started / ended = time.monotonic() when it went into
+        the output stream, for masking. duck: the ambience dips under it (mixer only).
+        gain_db: offset for this play (the listener's stage gain; mixer only)."""
         if self.mixer:
-            return self.mixer.play(path, duck=duck)
+            return self.mixer.play(path, gain_db=gain_db, duck=duck)
         fx = earpiece_fx(self.cfg)
         if fx and shutil.which("sox"):
             # everything to the earpiece goes through the earpiece EQ (see earpiece_fx)
@@ -132,11 +141,83 @@ class AlsaAudio:
         if self.mixer:
             self.mixer.set_rest(rest, fade_s)
 
-    def record(self, path, max_s):
+    # ---------- the ending's layers (brief section 6) ----------
+
+    def live(self, rate=None):
+        """Open the mic pipe into the mixer's echo layer. Returns the write end (a
+        non-blocking fd): write raw S16_LE mono PCM at `rate` (default [audio] record_rate;
+        24000 or 48000) as it is captured. A full pipe raises BlockingIOError: drop that
+        chunk. Closing the fd ends it; calling live() again replaces it. None: no mixer."""
+        if not self.mixer:
+            return None
+        r, w = os.pipe()
+        try:
+            ok = self.mixer.live(r, rate or self.cfg["audio"]["record_rate"])
+        finally:
+            os.close(r)
+        if not ok:
+            os.close(w)
+            return None
+        os.set_blocking(w, False)
+        return w
+
+    def echo_speaking(self, flag):
+        """The speech model's verdict on the mic right now (True/False, None = unknown):
+        the echo's speech gate and watchdog use it. Send it per speech chunk."""
+        if self.mixer:
+            self.mixer.echo_speaking(flag)
+
+    def echo_gain(self, gain_db, ramp_s=0.0):
+        """Echo level relative to [echo] level_db (0 = full), ramped over ramp_s."""
+        if self.mixer:
+            self.mixer.echo_gain(gain_db, ramp_s)
+
+    def echo_mute(self, ramp_s=0.3):
+        if self.mixer:
+            self.mixer.echo_mute(ramp_s)
+
+    def echo_reset(self):
+        """New session: echo muted, delay line emptied, watchdog trips back to 0."""
+        if self.mixer:
+            self.mixer.echo_reset()
+
+    def echo_trips(self):
+        """Echo watchdog trips this session (for the echo_guard event)."""
+        return self.mixer.echo_trips if self.mixer else 0
+
+    def murmur_bed(self, paths, start_s=None, xfade_s=3.0):
+        """Load the murmur beds (a path or a list): plays paths[0] from start_s (None =
+        a random point), crossfading into the next when one runs out. Silent until
+        murmur_gain() raises it."""
+        if self.mixer:
+            self.mixer.murmur_bed(paths, start_s, xfade_s)
+
+    def murmur_gain(self, gain_db, ramp_s=0.0):
+        """The murmur's level in dB relative to the beds as rendered (0 = as built)."""
+        if self.mixer:
+            self.mixer.murmur_gain(gain_db, ramp_s)
+
+    def murmur_stop(self, fade_s=3.0):
+        if self.mixer:
+            self.mixer.murmur_stop(fade_s)
+
+    def hush(self, fade_s=0.3):
+        """Everything but the ambience fades out: voices, murmur, echo (RESET, PARKED)."""
+        if self.mixer:
+            self.mixer.hush(fade_s)
+
+    def record(self, path, max_s=None, period_ms=None):
+        """arecord to a WAV. max_s None = until stopped. period_ms (e.g. 20): a short ALSA
+        period, so the file grows in small steps and a live reader gets audio promptly."""
         a = self.cfg["audio"]
         cmd = ["arecord", "-q", "-D", self.capture, "-f", "S16_LE", "-c", "1",
-               "-r", str(a["record_rate"]), "-t", "wav", "-d", str(int(max_s) + 5), str(path)]
-        return _RecProc(subprocess.Popen(cmd, stdin=subprocess.DEVNULL))
+               "-r", str(a["record_rate"]), "-t", "wav"]
+        if max_s:
+            cmd += ["-d", str(int(max_s) + 5)]
+        if period_ms:
+            cmd += [f"--period-time={int(period_ms * 1000)}",
+                    f"--buffer-time={int(period_ms * 4000)}"]
+        return _RecProc(subprocess.Popen(cmd + [str(path)], stdin=subprocess.DEVNULL))
 
 
 def earpiece_fx(cfg):
@@ -170,13 +251,19 @@ def earpiece_fx(cfg):
 
 class _MockPlay:
     def __init__(self, seconds):
-        self.end = time.monotonic() + seconds
+        self.started = time.monotonic()
+        self.end = self.started + seconds
+        self.ended = None
 
     def poll(self):
-        return 0 if time.monotonic() >= self.end else None
+        if time.monotonic() >= self.end:
+            if self.ended is None:
+                self.ended = self.end
+            return 0
+        return None
 
-    def kill(self):
-        self.end = 0
+    def kill(self, fade_s=0.015):
+        self.end = min(self.end, time.monotonic() + fade_s)
 
 
 class _MockRec:
@@ -213,11 +300,12 @@ class MockAudio:
         self.device = device
         self.played = []
         self.triggered, self.ambience_log = [], []
+        self.layer_log = []   # ("echo_gain", db) ("murmur_bed", [names]) ("hush",) ...
 
     def ready(self):
         return True
 
-    def play(self, path, duck=False):
+    def play(self, path, duck=False, gain_db=0.0):
         self.played.append(Path(path).name)
         log.info("[mock play] %s", Path(path).name)
         if self.real and shutil.which("aplay"):
@@ -238,6 +326,37 @@ class MockAudio:
     def rest(self, rest, fade_s=3.0):
         self.ambience_log.append(("rest", bool(rest)))
 
-    def record(self, path, max_s):
+    def live(self, rate=None):
+        return None
+
+    def echo_speaking(self, flag):
+        pass
+
+    def echo_gain(self, gain_db, ramp_s=0.0):
+        self.layer_log.append(("echo_gain", round(gain_db, 1)))
+
+    def echo_mute(self, ramp_s=0.3):
+        self.layer_log.append(("echo_mute",))
+
+    def echo_reset(self):
+        self.layer_log.append(("echo_reset",))
+
+    def echo_trips(self):
+        return 0
+
+    def murmur_bed(self, paths, start_s=None, xfade_s=3.0):
+        paths = [paths] if isinstance(paths, (str, Path)) else paths
+        self.layer_log.append(("murmur_bed", [Path(p).name for p in paths]))
+
+    def murmur_gain(self, gain_db, ramp_s=0.0):
+        self.layer_log.append(("murmur_gain", round(gain_db, 1)))
+
+    def murmur_stop(self, fade_s=3.0):
+        self.layer_log.append(("murmur_stop",))
+
+    def hush(self, fade_s=0.3):
+        self.layer_log.append(("hush",))
+
+    def record(self, path, max_s=None, period_ms=None):
         log.info("[mock record] -> %s", Path(path).name)
         return _MockRec(path, self.mic_file, self.cfg["audio"]["record_rate"])

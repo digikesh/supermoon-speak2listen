@@ -1,7 +1,8 @@
 """Paddle spam (docs/design.md section 3.3): pumping the paddle must do nothing.
 
-Three layers: the hook classifier (pure timing), the thocks (rate limit, never blocking the
-hook thread), and the engine fed by a real MockHook being pumped.
+Two layers here: the hook classifier (pure timing) and the thocks (rate limit, never
+blocking the hook thread). tests/test_engine.py checks that presses after the start of a
+conversation only thock.
 """
 import queue
 import random
@@ -12,9 +13,8 @@ import time
 import unittest
 from pathlib import Path
 
-from s2l import config, engine as engine_mod
-from s2l.hook import HANGUP, PICKUP, TAP, Event, HookClassifier, MockHook, Thocks
-from tests.test_edges import HAVE_SOX, Base
+from s2l import config
+from s2l.hook import HANGUP, PICKUP, TAP, HookClassifier, MockHook, Thocks
 from tests.test_hook import kinds, run
 from tests.util import write_wav
 
@@ -259,7 +259,9 @@ class ThockTests(unittest.TestCase):
     def test_hook_keeps_reading_the_switch_while_the_mixer_is_stuck(self):
         self.audio.block = threading.Event()
         q = queue.Queue()
-        h = MockHook(config.load(None), q, interactive=False)
+        cfg = config.load(None)
+        cfg["hook"]["reset_ms"] = 0   # the old 1.2 s hang-up keeps this test short
+        h = MockHook(cfg, q, interactive=False)
         h.on_edge = Thocks(self.audio, self.d)
         h.start()
         try:
@@ -275,130 +277,6 @@ class ThockTests(unittest.TestCase):
         finally:
             h.stop()
             self.audio.block.set()
-
-
-@unittest.skipUnless(HAVE_SOX, "sox not installed")
-class EngineSpamTests(Base):
-    """A real MockHook pumped by the test, feeding the engine's run loop."""
-
-    def setUp(self):
-        super().setUp()
-        self.cfg["message"].update(max_s=60, speech_check=False)
-        self.make(self.mic, target="run")
-        self.hook = MockHook(self.cfg, self.q, interactive=False)
-        write_wav(self.store.assets / "paddle_down_1.wav", [(0.18, -20)], rate=24000)
-        write_wav(self.store.assets / "paddle_up_1.wav", [(0.10, -20)], rate=24000)
-        self.hook.on_edge = Thocks(self.audio, self.store.assets,
-                                   self.cfg["hook"]["thock_min_gap_ms"],
-                                   self.cfg["hook"]["thock_max_overlap"])
-        self.hook.start()
-
-    def tearDown(self):
-        self.hook.stop()
-        super().tearDown()
-
-    def pump(self, seconds, down=0.05, up=0.05):
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            self.hook.pressed = True
-            time.sleep(down)
-            self.hook.pressed = False
-            time.sleep(up)
-
-    def test_spam_from_pickup_into_the_recording_does_nothing(self):
-        # pumped without a break through the lead-in, the intro, the tone and the first
-        # seconds of the recording: one call, no hang-up, nothing sent
-        self.th.start()
-        self.hook.lift()
-        self.wait_for("CALL")
-        self.pump(3.0)
-        self.wait_for("RECORDING")
-        time.sleep(0.6)   # past tap_confirm_ms: the burst has ended and was classified
-        self.assertEqual(self.states().count("CALL"), 1, self.eng.history)
-        self.assertNotIn("HANGUP", self.states())
-        self.assertNotIn("SENT", self.states())
-        self.assertEqual(self.states().count("RECORDING"), 1)
-        self.assertTrue(self.q.empty())               # nothing piles up for later
-        n = len(self.audio.triggered)
-        self.assertGreater(n, 10)                     # the thocks still answer...
-        self.assertLessEqual(n, 3.0 / 0.06 + 2)       # ...at a bounded rate
-        # the paddle rests, then one plain press: sent
-        time.sleep(0.4)
-        self.hook.tap()
-        self.wait_for("SENT", info="tap")
-
-    def test_slow_pumping_does_not_restart_the_call(self):
-        # 450 ms down / 100 ms up used to add up to a hang-up, then a pickup: intro again
-        self.th.start()
-        self.hook.lift()
-        self.wait_for("RECORDING")
-        self.pump(3.5, down=0.45, up=0.10)
-        time.sleep(0.6)
-        self.assertEqual(self.states().count("CALL"), 1, self.eng.history)
-        self.assertNotIn("HANGUP", self.states())
-        self.assertNotIn("SENT", self.states())
-
-    def test_spam_after_the_send_is_one_send(self):
-        self.cfg["void"].update(wait_min_s=100.0, wait_max_s=100.0)   # 2 s at mock speed
-        self.th.start()
-        self.hook.lift()
-        self.wait_for("RECORDING")
-        time.sleep(0.9)
-        self.hook.tap()
-        self.wait_for("SENT")
-        self.pump(1.5)                    # through the sent pips and into the wait
-        time.sleep(0.6)
-        self.assertEqual(self.states().count("SENT"), 1, self.eng.history)
-        self.assertEqual(self.states().count("RECORDING"), 1)
-        self.assertNotIn("HANGUP", self.states())
-        self.assertTrue(self.until(lambda: len(self.messages()) == 1))
-
-    def test_real_hangup_after_spam_still_ends_the_call(self):
-        self.th.start()
-        self.hook.lift()
-        self.wait_for("RECORDING")
-        self.pump(1.0)
-        self.hook.hang()
-        self.wait_for("HANGUP", timeout=5)
-        self.wait_for("IDLE")
-        self.assertEqual(self.states().count("CALL"), 1)
-
-
-def _engine_has(word):
-    return word in Path(engine_mod.__file__).read_text(encoding="utf-8")
-
-
-@unittest.skipUnless(HAVE_SOX, "sox not installed")
-class EngineGuardTests(Base):
-    """The two engine-side rules. Each test runs once s2l/engine.py carries the rule."""
-
-    @unittest.skipUnless(_engine_has("min_take_ms"), "engine: min_take_ms not applied yet")
-    def test_tap_right_after_the_tone_does_not_send(self):
-        self.cfg["hook"]["min_take_ms"] = 20000   # 0.4 s at mock speed
-        self.cfg["message"]["max_s"] = 60
-        self.th.start()
-        self.wait_for("RECORDING")
-        self.q.put(Event(TAP, time.monotonic()))
-        time.sleep(0.3)
-        self.assertNotIn("SENT", self.states())
-        time.sleep(0.3)
-        self.tap()
-        self.wait_for("SENT", info="tap")
-
-    @unittest.skipUnless(_engine_has("tap_after=t0"), "engine: stale-press rule not applied yet")
-    def test_press_from_before_the_open_line_does_not_start_a_note(self):
-        self.cfg["void"]["note_wait_s"] = 0
-        self.th.start()
-        self.wait_for("RECORDING")
-        self.tap()
-        self.wait_for("SENT")
-        stale = time.monotonic()          # pressed during the wait / the reply...
-        self.wait_for("WAIT_NOTE")
-        self.q.put(Event(TAP, stale))     # ...confirmed only once the line is open
-        time.sleep(0.3)
-        self.assertNotIn("PRESSED", self.states())
-        self.tap()
-        self.wait_for("PRESSED")
 
 
 if __name__ == "__main__":

@@ -1,12 +1,14 @@
-"""Is there a human voice in this take? Silero VAD (models/silero_vad.onnx, MIT licence).
+"""Is someone speaking? Silero VAD (models/silero_vad.onnx, MIT licence).
 
-vad.py only measures level: a fan, music or a loud room above the threshold reads as
-"voice". Silero is a small neural net trained on speech, so it tells speech from noise.
-On the Pi 4 it runs at ~25x real time: a 60 s take takes ~2.5 s, inside the void wait.
+A level check alone reads a fan, music or a loud room as "voice". Silero is a small neural
+net trained on speech, so it tells speech from noise. On the Pi 4 it runs at ~25x real time.
+Stream runs it live on the session mic (the listener and the hang-up check); probabilities()
+runs it over a file (the murmur's phrase cutting).
 It needs onnxruntime from PyPI (Debian's build crashes on the Pi 4 CPU). If onnxruntime
 or the model is missing, every call returns None and the booth falls back to the level
 check alone.
 """
+import collections
 import logging
 import os
 import subprocess
@@ -111,49 +113,34 @@ def edges(probs, threshold=0.5, min_run=MIN_RUN):
     return sum(sp) * CHUNK_S, first, last
 
 
-def pauses(probs, threshold=0.5, longer_than=3.0, min_run=MIN_RUN):
-    """(start_s, end_s) of every quiet stretch between words longer than `longer_than`:
-    from the end of one run of speech (min_run chunks or more) to the start of the next."""
-    runs, a, run = [], None, 0
-    for i, p in enumerate(list(probs) + [0.0]):
-        if p >= threshold:
-            run += 1
-            if run == 1:
-                a = i
-        else:
-            if run >= min_run:
-                runs.append((a, i))
-            run = 0
-    out = []
-    for (_, e), (s, _) in zip(runs, runs[1:]):
-        if (s - e) * CHUNK_S > longer_than:
-            out.append((e * CHUNK_S, s * CHUNK_S))
-    return out
+Chunk = collections.namedtuple("Chunk", "t prob x")   # end time (s), probability, 16 kHz
 
 
 class Stream:
-    """Live speech detection on a take while it is being recorded.
-    feed() raw 16-bit mono PCM at `rate`; then:
-      t     seconds analysed so far
-      first start of the first words (s), None until someone speaks
-      last  end of the latest words (s), None until someone speaks
+    """Live speech detection on the session's mic while it is being recorded.
+    feed() raw 16-bit mono PCM at `rate`; it returns one Chunk per 32 ms analysed:
+      t     seconds analysed so far, at the end of this chunk
+      prob  Silero's speech probability, or None when the model is unavailable
+      x     the chunk itself, 512 float32 samples at 16 kHz (for the level and prosody)
+    and keeps:
+      speaking  the last chunk's flag (prob >= threshold)
+      first / last  start of the first / end of the latest words (s), None until then
       speech_s  seconds of speech so far"""
 
     def __init__(self, rate, threshold=0.5):
+        import numpy as np
+        self.np = np
         self.sess = _session()
         self.ok = self.sess is not None
         self.rate, self.thr = rate, threshold
         self.t, self.first, self.last, self.run = 0.0, None, None, 0
-        self.speech_s = 0.0
-        if self.ok:
-            import numpy as np
-            self.np = np
-            self.state = np.zeros((2, 1, 128), dtype=np.float32)
-            self.ctx = np.zeros(CONTEXT, dtype=np.float32)
-            self.buf = np.zeros(0, dtype=np.float32)
-            self.sr = np.array(RATE, dtype=np.int64)
-            self.k = rate // RATE if rate % RATE == 0 else 0
-            self.rest = np.zeros(0, dtype=np.float32)
+        self.speech_s, self.speaking = 0.0, False
+        self.state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.ctx = np.zeros(CONTEXT, dtype=np.float32)
+        self.buf = np.zeros(0, dtype=np.float32)
+        self.sr = np.array(RATE, dtype=np.int64)
+        self.k = rate // RATE if rate % RATE == 0 else 0
+        self.rest = np.zeros(0, dtype=np.float32)
 
     def _to16k(self, x):
         np = self.np
@@ -168,19 +155,22 @@ class Stream:
         return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype("f4")
 
     def feed(self, pcm):
-        if not self.ok:
-            return
         np = self.np
         x = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
         self.buf = np.concatenate([self.buf, self._to16k(x)])
+        out = []
         while len(self.buf) >= CHUNK:
             chunk, self.buf = self.buf[:CHUNK], self.buf[CHUNK:]
-            inp = np.concatenate([self.ctx, chunk])[None, :]
-            p, self.state = self.sess.run(None, {"input": inp, "state": self.state,
-                                                 "sr": self.sr})
+            prob = None
+            if self.ok:
+                inp = np.concatenate([self.ctx, chunk])[None, :]
+                p, self.state = self.sess.run(None, {"input": inp, "state": self.state,
+                                                     "sr": self.sr})
+                prob = float(p[0][0])
             self.ctx = chunk[-CONTEXT:]
             self.t += CHUNK_S
-            if float(p[0][0]) >= self.thr:
+            self.speaking = prob is not None and prob >= self.thr
+            if self.speaking:
                 self.speech_s += CHUNK_S
                 self.run += 1
                 if self.run >= MIN_RUN:
@@ -189,3 +179,42 @@ class Stream:
                     self.last = self.t
             else:
                 self.run = 0
+            out.append(Chunk(self.t, prob, chunk))
+        return out
+
+
+def band_db(x, lo=300.0, hi=3400.0, rate=RATE):
+    """Voice-band level of one chunk (float samples), in dBFS: the "close speech" test."""
+    import numpy as np
+    if len(x) == 0:
+        return -120.0
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    f = np.fft.rfftfreq(len(x), 1.0 / rate)
+    band = spec[(f >= lo) & (f <= hi)].sum()
+    # Hann window power gain (0.375) and the one-sided spectrum: scale back to mean square
+    ms = 2.0 * band / (len(x) ** 2 * 0.375)
+    return float(10 * np.log10(ms + 1e-12))
+
+
+class Tail:
+    """The live mic: reads the WAV that arecord is still writing. Each read() returns the
+    new PCM bytes (whole 16-bit samples) since the last one."""
+
+    def __init__(self, path):
+        self.path, self.pos = Path(path), None
+
+    def read(self):
+        try:
+            with open(self.path, "rb") as f:
+                if self.pos is None:
+                    i = f.read(4096).find(b"data")
+                    if i < 0:
+                        return b""
+                    self.pos = i + 8
+                f.seek(self.pos)
+                data = f.read()
+        except OSError:
+            return b""
+        data = data[:len(data) - len(data) % 2]
+        self.pos += len(data)
+        return data

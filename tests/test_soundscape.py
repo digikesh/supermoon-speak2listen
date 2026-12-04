@@ -1,12 +1,12 @@
-import random
-
-import numpy as np
+import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from s2l import config, process
+import numpy as np
+
+from s2l import config, synth
 from s2l import soundscape as sc
 from s2l.audio import wav_duration
 from tests.util import write_wav
@@ -16,6 +16,7 @@ class SoundscapeTests(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         self.cfg = config.load(None)
+        self.cfg["mix"].setdefault("listener_db", -24.0)
         self.tmp = self.d / "tmp"
         self.tmp.mkdir()
 
@@ -43,94 +44,86 @@ class SoundscapeTests(unittest.TestCase):
             self.assertAlmostEqual(self.heard(out), -21.0, delta=1.0)
             self.assertLessEqual(sc.peak_db(out), self.cfg["mix"]["peak_db"] + 0.5)
 
-    def test_voice_layer_adds_a_tail_and_hits_voice_level(self):
-        src = write_wav(self.d / "v.wav", [(0.2, None), (1.5, -18), (0.2, None)], rate=24000)
-        out = sc.voice(src, self.d / "vo.wav", self.cfg, self.tmp)
-        self.assertGreater(wav_duration(out), wav_duration(src) + 0.8)   # reverb tail
-        self.assertAlmostEqual(self.heard(out), self.cfg["mix"]["voice_db"], delta=1.0)
+    def test_trim_cuts_head_and_tail_silence_only(self):
+        # like the raw recordings: ~1.5 s of room noise either side of a quiet take
+        p = write_wav(self.d / "raw.wav", [(1.5, None), (0.4, -30), (0.3, None), (0.4, -30),
+                                           (1.5, None)], noise_db=-62, rate=24000)
+        sc.trim(p)
+        self.assertAlmostEqual(wav_duration(p), 1.1 + 0.21, delta=0.12)  # gap inside kept
 
-    def test_echo_decay_falls_off_steeply(self):
-        from s2l.mixer import load
-        src = write_wav(self.d / "steady.wav", [(6.0, -20)], rate=24000)
-        sc.decay(src, -30.0)
-        x = load(src)
-        rms = lambda a: np.sqrt(np.mean(a ** 2))
-        head, mid, tail = rms(x[:12000]), rms(x[len(x) // 2 - 6000:len(x) // 2 + 6000]), rms(x[-12000:])
-        self.assertAlmostEqual(20 * np.log10(mid / head), -13.6, delta=2.5)   # already well down
-        self.assertLess(20 * np.log10(tail / head), -27)                      # nearly gone
+    def test_take_names(self):
+        self.assertEqual(sc.parse_take("mmhmm_1"), ("mmhmm", "1"))
+        self.assertEqual(sc.parse_take("mm_go_on_1"), ("mm_go_on", "1"))
+        self.assertEqual(sc.parse_take("mmhmm_soft_2"), ("mmhmm", "soft_2"))
+        self.assertIsNone(sc.parse_take("intro"))
+        self.assertEqual(sc.take_class("soft_2"), "soft")
+        self.assertEqual(sc.take_class("full_1"), "full")
+        self.assertEqual(sc.take_class("3"), "normal")
 
-    def _kit(self):
-        """A fake sound-design folder + dry prompts."""
-        kit = self.d / "kit"
-        (kit / "alt").mkdir(parents=True)
-        for cid, _ in sc.CUES.values():
-            write_wav(kit / f"{cid}.wav", [(0.6, -12)], rate=24000)
-        write_wav(kit / "alt" / "success_B.wav", [(0.8, -30)], rate=24000)
+    def _prompts(self):
+        pr = self.d / "prompts"
+        (pr / "listener").mkdir(parents=True)
+        take = [(1.2, None), (0.7, -28), (1.2, None)]
+        for name in ("mmhmm_1", "mmhmm_soft_1", "go_on_1"):
+            write_wav(pr / "listener" / f"{name}.wav", take, noise_db=-62)
+        for name in ("consent", "intro"):
+            write_wav(pr / f"{name}.wav", [(1.0, None), (2.0, -25), (1.0, None)], noise_db=-62)
+        return pr
+
+    def test_build_voices_levels_and_cache(self):
+        pr = self._prompts()
+        cfg = self.cfg
+        cfg.setdefault("listener", {})["voices"] = ["low", "small"]
+        cfg.setdefault("sound", {}).update(ambience=False, paddles=False)
         assets = self.d / "assets"
-        assets.mkdir()
-        write_wav(assets / "intro.wav", [(0.2, None), (2.0, -14), (0.2, None)], rate=24000)
-        write_wav(assets / "outro.wav", [(0.2, None), (1.0, -30), (0.2, None)], rate=24000)
-        return kit, assets
+        mix = sc.build(assets, cfg, prompts_dir=pr)
+        self.assertEqual(sc.listener_lines(assets), {"go_on": ["1"], "mmhmm": ["1", "soft_1"]})
+        lv, vd = cfg["mix"]["listener_db"], cfg["mix"]["voice_db"]
+        cents = {}
+        for v in ("low", "small"):
+            p = sc.listener_path(assets, v, "mmhmm", "1")
+            self.assertAlmostEqual(self.heard(p), lv, delta=1.0)
+            self.assertLess(wav_duration(p), 1.6)                        # silence trimmed
+            soft = sc.listener_path(assets, v, "mmhmm", "soft_1")
+            self.assertAlmostEqual(self.heard(soft), lv - 4.0, delta=1.0)
+            x = sc._read(p)
+            s = np.abs(np.fft.rfft(x))
+            f = np.fft.rfftfreq(len(x), 1 / 24000)
+            band = (f > 300) & (f < 1200)
+            cents[v] = f[band][np.argmax(s[band])]                       # strongest partial
+            self.assertLess((s[f > 3000] ** 2).sum(), 0.001 * (s ** 2).sum())   # phone band
+            self.assertAlmostEqual(self.heard(sc.prompt_path(assets, v, "intro")), vd, delta=1.0)
+            self.assertAlmostEqual(self.heard(sc.prompt_path(assets, v, "consent")), vd, delta=1.0)
+            self.assertFalse(sc.prompt_path(assets, v, "repeat").exists())   # no source
+        self.assertAlmostEqual(cents["low"], 360 * 2 ** (-150 / 1200), delta=15)   # 2nd harmonic
+        self.assertAlmostEqual(cents["small"], 360 * 2 ** (800 / 1200), delta=25)
+        self.assertEqual(sc.prompt_path(assets, "low", "consent").read_bytes(),
+                         sc.prompt_path(assets, "small", "consent").read_bytes())
+        t0 = sc.listener_path(assets, "low", "go_on", "1").stat().st_mtime_ns
+        sc.build(assets, cfg, prompts_dir=pr)                            # unchanged: no rebuild
+        self.assertEqual(sc.listener_path(assets, "low", "go_on", "1").stat().st_mtime_ns, t0)
+        self.assertFalse((mix / "_build").exists())
 
-    def test_build_levels_every_role_and_skips_unchanged(self):
-        kit, assets = self._kit()
+    def test_scape_bank_without_the_sound_design(self):
         old = sc.SOUNDDESIGN
-        sc.SOUNDDESIGN = kit
+        sc.SOUNDDESIGN = self.d / "none"
         try:
-            mix = sc.build(assets, self.cfg)
-            mx = self.cfg["mix"]
-            self.assertAlmostEqual(self.heard(mix / "tone_ready.wav"), mx["cue_db"], delta=1.0)
-            self.assertAlmostEqual(self.heard(mix / "success.wav"), mx["cue_db"], delta=1.0)  # B take
-            self.assertAlmostEqual(self.heard(mix / "void_wait.wav"), mx["bed_db"], delta=1.0)
-            self.assertAlmostEqual(self.heard(mix / "parked.wav"), mx["park_db"], delta=1.0)
-            # outro = received cue + the voice; intro has its bed under it
-            self.assertGreater(wav_duration(mix / "outro.wav"), wav_duration(assets / "outro.wav") + 0.5)
-            self.assertAlmostEqual(self.heard(mix / "intro.wav"), mx["voice_db"], delta=1.5)
-            t0 = (mix / "intro.wav").stat().st_mtime_ns
-            sc.build(assets, self.cfg)                       # nothing changed: no rebuild
-            self.assertEqual((mix / "intro.wav").stat().st_mtime_ns, t0)
-            self.cfg["sound"]["enabled"] = False             # off: back to plain assets
-            self.assertIsNone(sc.build(assets, self.cfg))
-            self.assertFalse(mix.exists())
+            mix = self.d / "mix"
+            mix.mkdir()
+            man = json.loads(sc.build_scape_bank(mix, self.cfg, self.tmp).read_text())
         finally:
             sc.SOUNDDESIGN = old
-
-    def test_messages_at_any_level_play_at_one_loudness(self):
-        kit, assets = self._kit()
-        old = sc.SOUNDDESIGN
-        sc.SOUNDDESIGN = kit
-        try:
-            sc.build(assets, self.cfg)
-            rng = random.Random(1)
-            replies, echoes = [], []
-            for i, db in enumerate((-12, -34)):   # a loud and a legacy quiet message
-                msg = write_wav(self.d / f"msg{i}.wav", [(0.3, None), (6.0, db), (0.3, None)],
-                                rate=24000)
-                out = self.tmp / f"r{i}.wav"
-                process.render_reply(msg, out, self.cfg, assets, rng)
-                replies.append(self.heard(out))
-                out = self.tmp / f"e{i}.wav"
-                process.render_echo(msg, out, self.cfg, assets, rng)
-                echoes.append(self.heard(out))
-            self.assertLess(max(replies) - min(replies), 2.0, replies)
-            self.assertLess(max(echoes) - min(echoes), 2.0, echoes)
-            self.assertLess(max(echoes), min(replies) + 1.0)     # echoes (unused now) no louder
-            for f in self.tmp.glob("[re]?.wav"):   # bed + cue mixed in: still under the ceiling
-                self.assertLessEqual(sc.peak_db(f), self.cfg["mix"]["peak_db"] + 0.3, f.name)
-        finally:
-            sc.SOUNDDESIGN = old
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(len(man["bed"]), 3)                              # synthetic line hiss
+        self.assertNotIn("murmur", man)                                  # crosstalk guest off
+        self.assertIn("relay", man)
+        bed = sc._read(mix / "scape" / man["bed"][0])
+        self.assertLess(abs(bed[0] - bed[-1]), 5 * np.std(np.diff(bed)))  # seamless
+        self.assertAlmostEqual(self.heard(mix / "scape" / man["bed"][0]),
+                               self.cfg["scape"]["bed_db"] - 4.8, delta=1.0)
 
 
 class CapTests(unittest.TestCase):
     def test_never_louder_than_the_cap(self):
-        import shutil as _sh
-        if not _sh.which("sox"):
-            self.skipTest("sox")
-        from s2l import config, soundscape as sc, synth
         cfg = config.load(None)
         d = Path(tempfile.mkdtemp())
         try:
@@ -149,4 +142,8 @@ class CapTests(unittest.TestCase):
                                    sc.loudness_db(synth.write(d / "q0.wav", x[:synth.RATE]), cfg, d),
                                    delta=0.5)                          # quiet part untouched
         finally:
-            _sh.rmtree(d, ignore_errors=True)
+            shutil.rmtree(d, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

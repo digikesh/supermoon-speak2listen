@@ -1,22 +1,23 @@
-"""Message storage and selection.
+"""Where the booth keeps things, and the session recordings (brief section 10).
+
+    <data_dir>/sessions/YYYYMMDD/YYYYMMDD_HHMMSS_<sid>.opus   the recordings
+    <data_dir>/tmp/        the recording being made (cleared at start-up)
+    <data_dir>/state/      small state files
+    <data_dir>/assets/     built sounds
 
 Power-cut safety: everything is written to tmp/, fsynced, then os.replace()d into place,
-then the directory is fsynced. A message exists whole or not at all. tmp/ is cleared at
-start-up (an interrupted take was never sent, so deleting it is the rule anyway).
+then the directory is fsynced. A recording exists whole or not at all.
 """
-import json
 import logging
 import os
-import secrets
 import shutil
 import subprocess
-import time
 from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger("s2l.store")
 
-# stored audio may be any of these (messages: Ogg Vorbis, raw takes: Opus, seeds: WAV)
+# stored audio may be any of these
 AUDIO_EXT = (".wav", ".ogg", ".opus", ".flac")
 
 
@@ -27,7 +28,7 @@ def audio_files(d):
 def encode(src, dst_dir, stem, fmt):
     """Compress src into dst_dir/<stem>.<fmt> (written to a temp name, fsynced, renamed).
     fmt: "ogg" (Vorbis via sox), "opus" (via ffmpeg), "flac" (sox) or "wav" (no
-    compression). Any encoder failure keeps the WAV, so a message is never lost.
+    compression). Any encoder failure keeps the WAV, so a recording is never lost.
     Returns the final path; src is gone afterwards."""
     src = Path(src)
     if fmt in ("ogg", "opus", "flac"):
@@ -83,23 +84,21 @@ def atomic_write_text(path, text):
 
 
 class Store:
-    SUBDIRS = ("messages", "raw", "seeds", "tmp", "state", "removed", "assets")
+    SUBDIRS = ("sessions", "tmp", "state", "assets")
 
     def __init__(self, cfg):
         self.cfg = cfg
         self.root = Path(cfg["paths"]["data_dir"])
         for s in self.SUBDIRS:
             (self.root / s).mkdir(parents=True, exist_ok=True)
-        self.plays_path = self.root / "state" / "plays.json"
-        self.plays = self._load_plays()
 
     def __getattr__(self, name):
         if name in self.SUBDIRS:
             return self.root / name
         raise AttributeError(name)
 
-    # ---- housekeeping ----
     def clean_tmp(self):
+        """Delete what a crash left in tmp/ (a half-made recording is not kept)."""
         n = 0
         for p in self.tmp.iterdir():
             if p.is_file():
@@ -108,100 +107,75 @@ class Store:
         for p in self.state.glob("*.tmp"):
             p.unlink(missing_ok=True)
         if n:
-            log.info("cleared %d leftover tmp files (unsent takes are discarded)", n)
+            log.info("cleared %d leftover tmp files", n)
 
     def free_mb(self):
         return shutil.disk_usage(self.root).free / 1e6
 
-    def _load_plays(self):
-        try:
-            return json.loads(self.plays_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-
-    def _save_plays(self):
-        atomic_write_text(self.plays_path, json.dumps(self.plays, indent=0, sort_keys=True))
-
-    def new_take_path(self):
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        return self.tmp / f"{stamp}-{secrets.token_hex(3)}.wav"
-
-    # ---- adding ----
-    def can_store(self):
-        s = self.cfg["storage"]
-        if self.free_mb() < s["min_free_mb"]:
-            log.warning("disk below %d MB free: not storing new messages", s["min_free_mb"])
+    def can_record(self):
+        """Keep recordings? False when recording is off or the disk is nearly full."""
+        r = self.cfg["recording"]
+        if not r.get("enabled", True):
             return False
-        if len(audio_files(self.messages)) >= s["max_messages"]:
-            log.warning("max_messages (%d) reached: not storing new messages", s["max_messages"])
+        if self.free_mb() < r["min_free_mb"]:
+            log.warning("disk below %d MB free: recordings are not kept", r["min_free_mb"])
             return False
         return True
 
-    def add(self, processed, raw=None):
-        """Move a processed take (and its raw) into the pool. Returns the message id."""
-        st = self.cfg["storage"]
-        mid = Path(raw or processed).stem
-        encode(processed, self.messages, mid, st.get("message_format", "ogg"))
-        if raw and Path(raw).exists():
-            if st.get("keep_raw", True):
-                encode(raw, self.raw, mid, st.get("raw_format", "opus"))
-                self._trim_raw()
-            else:
-                Path(raw).unlink(missing_ok=True)
-        log.info("stored message %s", mid)
-        return mid
+    def session_stem(self, sid, when=None):
+        """YYYYMMDD_HHMMSS_<sid>: the recording's name, matching the analytics sid."""
+        return f"{datetime.fromtimestamp(when) if when else datetime.now():%Y%m%d_%H%M%S}_{sid}"
 
-    def _trim_raw(self):
-        limit = self.cfg["storage"]["raw_max_mb"] * 1e6
-        files = sorted(audio_files(self.raw), key=lambda p: p.stat().st_mtime)
+    def file_session(self, wav, stem):
+        """Compress a finished session WAV into sessions/YYYYMMDD/<stem>.<format> and trim
+        the folder to sessions_max_mb. Returns the final path."""
+        day = self.sessions / stem[:8]
+        day.mkdir(parents=True, exist_ok=True)
+        dst = encode(wav, day, stem, self.cfg["recording"].get("format", "opus"))
+        self.trim()
+        return dst
+
+    def finish_recording(self, rec, wav, stem, start_s=None, end_s=None, keep=True,
+                         before_filing=None):
+        """Run in the background when a session ends: stop arecord, cut off the part before
+        the press (start_s) and the handset lying on the cradle (after end_s), hand the cut
+        WAV to before_filing (the murmur ingest), then compress it into sessions/.
+        keep False: the audio is deleted. Returns the filed path or None."""
+        wav = Path(wav)
+        try:
+            if rec is not None:
+                rec.stop()
+            if not keep or not wav.exists():
+                return None
+            cut = wav.with_name(f"{wav.stem}_cut.wav")
+            trim = ["trim", f"{start_s or 0:.3f}"] + ([f"={end_s:.3f}"] if end_s else [])
+            try:
+                subprocess.run(["sox", "-V1", str(wav), str(cut), *trim], check=True,
+                               capture_output=True, timeout=300)
+                wav.unlink(missing_ok=True)
+                wav = cut
+            except (OSError, subprocess.SubprocessError) as e:
+                log.warning("recording not trimmed: %s", e)
+            if before_filing:
+                before_filing(wav)
+            dst = self.file_session(wav, stem)
+            log.info("recording filed: %s", dst.name)
+            return dst
+        except Exception:
+            log.exception("filing the recording failed")
+            return None
+        finally:
+            for p in (wav, wav.with_name(f"{wav.stem}_cut.wav")):
+                if p.parent == self.tmp:
+                    p.unlink(missing_ok=True)
+
+    def trim(self):
+        """Over sessions_max_mb: delete the oldest recordings first."""
+        limit = self.cfg["recording"]["sessions_max_mb"] * 1e6
+        files = sorted((p for p in self.sessions.rglob("*") if p.suffix in AUDIO_EXT),
+                       key=lambda p: p.stat().st_mtime)
         total = sum(p.stat().st_size for p in files)
         while files and total > limit:
             p = files.pop(0)
             total -= p.stat().st_size
             p.unlink(missing_ok=True)
-
-    # ---- pool & selection ----
-    def pool(self):
-        items = []
-        for d, kind in ((self.messages, "message"), (self.seeds, "seed")):
-            for p in audio_files(d):
-                items.append({"id": p.stem, "path": p, "kind": kind,
-                              "mtime": p.stat().st_mtime})
-        return items
-
-    def choose(self, rng, exclude_ids=(), fresh_exclude_s=900, recent_exclude=3, now=None):
-        """Weighted random pick: weight = 1/(1+plays). Excludes this call's own and
-        already-heard messages, messages younger than fresh_exclude_s and the
-        recent_exclude newest visitor messages (so the next person in line doesn't
-        hear the person beside them). Seeds are never excluded for freshness."""
-        now = time.time() if now is None else now
-        items = [i for i in self.pool() if i["id"] not in set(exclude_ids)]
-        msgs = sorted((i for i in items if i["kind"] == "message"),
-                      key=lambda i: i["mtime"], reverse=True)
-        newest = {i["id"] for i in msgs[:recent_exclude]}
-        eligible = [i for i in items if i["kind"] == "seed"
-                    or (i["id"] not in newest and now - i["mtime"] >= fresh_exclude_s)]
-        if not eligible:
-            return None
-        weights = [1.0 / (1 + self.plays.get(i["id"], 0)) for i in eligible]
-        return rng.choices(eligible, weights=weights, k=1)[0]
-
-    def mark_played(self, mid):
-        self.plays[mid] = self.plays.get(mid, 0) + 1
-        try:
-            self._save_plays()
-        except OSError as e:
-            log.warning("could not save play counts: %s", e)
-
-    # ---- admin ----
-    def remove(self, mid):
-        moved = False
-        for d in (self.messages, self.seeds, self.raw):
-            for p in audio_files(d):
-                if p.stem != mid:
-                    continue
-                dst = self.removed / (f"{mid}.raw{p.suffix}" if d == self.raw else p.name)
-                os.replace(p, dst)
-                moved = True
-        _fsync_dir(self.removed)
-        return moved
