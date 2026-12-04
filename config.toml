@@ -71,11 +71,11 @@ speech_threshold = 0.5
 [leds]
 enabled = true
 driver = "pwm"            # "pwm" (GPIO18, root) | "spi" (GPIO10) | "null"
-count = 30
+count = 28                # measured on the strip
 order = "GRB"
 pixel_bytes = 3
-colour = [255, 147, 41]   # warm white
-max_brightness = 0.40
+colour = [255, 90, 15]    # warm white, approved on the bench
+max_brightness = 0.235     # 60/255, liked on the bench (~0.2 A)
 max_ma = 900
 stage_levels = [1.0, 1.0, 1.0, 1.0, 0.75, 0.50, 0.28, 0.10, 0.0]   # after replies 1..8,
                                                                    # then stage 9

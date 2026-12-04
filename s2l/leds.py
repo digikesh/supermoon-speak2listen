@@ -30,11 +30,11 @@ log = logging.getLogger("s2l.leds")
 DEFAULTS = {
     "enabled": True,
     "driver": "pwm",            # "pwm" (GPIO18, root) | "spi" (GPIO10, spi group) | "null"
-    "count": 30,
+    "count": 28,
     "order": "GRB",             # wire order of the colour bytes; "GRBW" etc. with pixel_bytes = 4
     "pixel_bytes": 3,
-    "colour": [255, 147, 41],   # warm white; a 4th value drives the W die of an RGBW strip
-    "max_brightness": 0.40,
+    "colour": [255, 90, 15],    # warm white (bench-approved); a 4th value drives the W die of an RGBW strip
+    "max_brightness": 0.235,     # 60/255
     "max_ma": 900,
     "stage_levels": [1.0, 1.0, 1.0, 1.0, 0.75, 0.50, 0.28, 0.10, 0.0],
     "glide_s": 8.0,
