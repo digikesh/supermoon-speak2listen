@@ -1,7 +1,8 @@
 # Speak to Listen v3: software and wiring design
 
-**Status:** v3, 4 December 2026. **Source of truth:** the v3 brief,
-`Documents\Projects61123 Supermoon Phone Booth_Docs61204_v3_brief.md`. This page
+**Status:** v3, updated 5 December 2026 (sections 8-11 are new). **This booth's live settings:**
+[`deploy/pi_config.toml`](../deploy/pi_config.toml). **Source of truth for the concept:** the v3 brief,
+`Documents\Projects\20261123 Supermoon Phone Booth\01_Docs\20261204_v3_brief.md`. This page
 is the short "how the code does it" companion. v0.2's design (notes and strangers' replies)
 stays readable at the git tag `v0.2`.
 
@@ -9,22 +10,29 @@ stays readable at the git tag `v0.2`.
 
 ## 1. What the booth does
 
-A visitor lifts the handset, hears that the call is recorded, then the intro. They press and
-release the yellow pedal and talk. A muffled listener answers ("mm-hmm", "go on"), more and
-more quietly, while the light behind the phone fades with it. After the eighth reply the
-light goes out; their own voice comes back faint and late, and behind it the blurred murmur
-of earlier callers. Nothing says it is over. They hang up and the light comes back.
+A visitor lifts the handset. After 1.5 s of quiet they hear that the call is recorded (no
+soundscape under it), then the soundscape opens and Kesh's own plain voice gives the intro.
+They press and release the yellow pedal and talk. A choir of voices in unison answers in
+their pauses ("mm-hmm", "go on"), never mid-sentence, more and more quietly, while the light
+behind the phone fades with it. From the third reply their own voice starts to come back,
+faint, late and falling away into a dark space; from the fourth, the blurred murmur of
+earlier callers joins it. When the light goes out after the fourth reply, the echo and the
+murmur rise to full: they are talking to themselves. Nothing says it is over. They hang up
+(pedal held 10 s with no close speech) and the light comes back.
+
+The booth runs **4 replies** (`deploy/pi_config.toml`). The code defaults in `s2l/config.py`
+still describe the original 8-reply version, and the tests use those defaults.
 
 ## 2. States (s2l/engine.py)
 
 | State | Earpiece | Light | Leaves when |
 |---|---|---|---|
 | IDLE | soundscape resting | max | handset lifted |
-| CONSENT | "This call is recorded..." (plain voice, not skippable; `[flow] consent`) | max | the line ends |
+| CONSENT | `consent_delay_s` (1.5 s) of quiet, then "This call is recorded..." (plain voice, no soundscape, not skippable; `[flow] consent`) | max | the line ends |
 | INTRO | soundscape lead-in (`pickup_lead_s`), then the intro in the session's voice | max | intro ends; a press after `intro_skip_after_s` cuts it |
 | WAIT_PRESS | soundscape; the repeat prompt once after `repeat_after_s` | max | press and release (a long hold counts on release); 2 min: PARKED |
-| TALKING | the listener's replies at the stage gains | glides per stage | stage 9 + `final_glide_s`: ECHO_MURMUR; 2 min of no speech: PARKED |
-| ECHO_MURMUR | own echo (fades in over 30 s), murmur 10 s later if any beds exist | off | hang-up; 2 min of no speech: PARKED |
+| TALKING | the listener's replies at the stage gains; from `[echo] from_stage` the echo creeps in, from `[murmur] from_stage` the murmur (section 8.3) | glides per stage | the stage after the last reply + `final_glide_s`: ECHO_MURMUR; 2 min of no speech: PARKED |
+| ECHO_MURMUR | echo rises to full over `[echo] fade_in_s`; murmur rises to full `start_after_echo_s` later | off | hang-up; 2 min of no speech: PARKED |
 | PARKED | soundscape only | back to max over 6 s | press: a fresh session; hang-up: IDLE |
 | RESET | everything but the soundscape fades (0.3 s), soundscape rests | back to max over 6 s | at once to IDLE |
 
@@ -61,7 +69,7 @@ and adds the brief's section 2.1:
 | `soundscape.py`, `scape.py`, `synth.py` | Builds the voices, prompts, thocks and the live soundscape at start-up. |
 | `murmur.py` | After each session, in the background at nice 19: cut fragments, rebuild a bed. |
 | `leds.py` | The separate LED service and the small client the engine uses. Never raises. |
-| `analytics.py`, `status.py` | Daily JSONL events, session summary, the read-only status page. |
+| `analytics.py`, `status.py` | Daily JSONL events, session summary, the status page (read-only, plus optional test buttons, section 10). |
 | `store.py` | Folders, free-space rule, filing a recording (trim, Opus), size cap. |
 
 ## 5. Recording and data
@@ -148,4 +156,144 @@ python3 -m s2l --mock               # whole flow on a laptop: u lift, t press, s
 ```
 
 `tests/test_engine.py` walks the whole flow with a fake clock (and once with the real
-listener); `tests/test_hook.py` covers `keep_alive` and `reset_max_ms`.
+listener); `tests/test_hook.py` covers `keep_alive` and `reset_max_ms`. The full suite is
+about 230 tests and takes under a minute in WSL; for a quick check run only the module you
+touched (`python3 -m unittest tests.test_listener`).
+
+---
+
+## 8. Sound design (as of 5 December 2026)
+
+### 8.1 The listener's replies: a choir (`s2l/soundscape.py`)
+
+Built once at start-up from Kesh's recorded lines in `prompts/listener/` (rebuilt only when
+a line, the config or the sound code changes; about 35 s on the Pi). Every reply is a crowd
+speaking in unison, after the Avatar State: nobody in particular, no single age or gender.
+
+1. **Voice preset** (one per session, `PRESETS`, cents): low -150, mid +50, high +200,
+   small +300, blend (-150 and +200 mixed).
+2. **The choir** (`CHOIR`): the voice, plus three near-unison copies detuned by +9, -11 and
+   +5 cents and 23, 47 and 71 ms late (they read as other people). Under them, a fourth
+   below (0.28) and an octave below (0.22); a faint fifth above (0.12). **No octave up.**
+3. **Chain:** high-pass 160 Hz, low-pass 3200 Hz (two passes, soft slope), -4 dB at 2.7 kHz
+   (where the earpiece is harsh), +3 dB bass, glue compression, a slow light chorus, reverb 62
+   with a 1.6 s tail, then fades in their own sox pass.
+4. **Level:** `[mix] listener_db` -28 (soft takes -4 dB), then the stage gain on top.
+
+How it got here: the first choir had an octave-up and a fifth-up layer and copies 7-41 ms
+apart. Kesh found it shrill. A spectrogram pass (scripts in the session scratchpad, results
+in `05_Renders/Audio/20261204_v3_choir_spectrogram_before.png` and `_after.png`) showed the
+treble was not the problem: the octave-up layer set the pitch ("go on" read at 269 Hz),
+and copies under 40 ms apart comb-filtered into a metallic tone, with a hard 4.2 kHz cut
+ringing on top. After the retune "go on" reads at 126 Hz and the 1-2 kHz share fell by half.
+If it needs to move again, change `CHOIR` and `PRESETS` and listen on the handset, not on
+laptop speakers: the earpiece drops everything under about 300 Hz.
+
+### 8.2 The prompts
+
+Consent, intro and repeat are Kesh's own plain voice, the same file in every voice folder.
+Intro and repeat get a light reverb (12); consent gets none. There is no chime: the 1.5 s of
+quiet after the pickup, then consent with no soundscape, is the "it has started" signal.
+
+### 8.3 The echo and the murmur: a slow transformation
+
+`s2l/echo.py`, run inside the mixer process on the live mic:
+
+    mic -> band-pass 300-3000 -> speech gate (gate_db) -> suppressor -> 400 ms delay
+        -> gain ramp -> the void (FFT convolution) -> ceiling (max_db) -> earpiece
+
+- **The void** (`void_ir`): one fixed impulse response with five diffuse repeats at 0, 0.62,
+  1.38, 2.3 and 3.4 s (-3, -8, -13, -19, -26 dB). Each repeat is wider (50 to 400 ms) and
+  darker (2.6 kHz down to 700 Hz) than the last, over a long dark tail (RT60 3.6 s). Only a
+  trace of the plain voice stays (`void_dry_db` -14). Uniformly partitioned FFT convolution,
+  1024-sample blocks (their 43 ms latency comes off the delay line), about 10-20 % of one Pi
+  core. Feed-forward: no feedback inside it. `[echo] void = false` gives the plain copy back.
+- **Safety:** the echo runs only once `coupling_db` has been measured and the loop through
+  the air stays at or under -`loop_margin_db`. A watchdog on the plain (pre-void) copy mutes
+  it for 5 s if it stays loud with nobody speaking; three trips and it is off for the call.
+- **The timeline** (engine, `_stage_levels`), with this booth's 4 replies:
+
+| When | Light | Echo | Murmur |
+|---|---|---|---|
+| Replies 1-2 | 100 % -> 75 % -> 45 % | off | off |
+| Reply 3 (`[echo] from_stage`) | 15 % | on, -20 dB, 6 s ramp | off |
+| Reply 4 (`[murmur] from_stage`) | off | -11 dB | starts, -12 dB under its level |
+| Light out (ECHO_MURMUR) | off | full over `fade_in_s` (8 s) | full `start_after_echo_s` (25 s) later, over 40 s |
+
+  `stage_db` can be a list (one entry per stage from `from_stage`, the last holds) or one
+  number. `from_stage = 0` restores the old "everything after the last reply" ending.
+- **The murmur** (`s2l/murmur.py`): after each kept call, at nice 19, the recording is cut
+  into 2-6 s fragments (checked with faster-whisper), and beds of 3-5 overlapping, low-passed,
+  pitch-blurred voices are built. It plays only once 3 sessions are past the 15-minute
+  hold-back. Short calls count (`min_session_speech_s` 8). The pool fills by itself; it was
+  deliberately not seeded.
+
+### 8.4 Bug fixed on 4 December: the echo was silent after every restart
+
+The mixer made the echo layer only when the first mic audio arrived, but the engine sends
+"fade the echo in" just before that. The gain was dropped and the echo stayed at zero, on
+the first ending after each restart. `Mixer._ensure_echo()` now makes it on any echo call
+(`tests/test_mixer_synth.py::test_echo_gain_before_the_mic_pipe_is_kept`).
+
+## 9. This booth's tuning (`deploy/pi_config.toml`)
+
+Measured on the booth on 4 December with the KT USB Audio adapter, mic capture 100 %.
+
+| Setting | Value | Why |
+|---|---|---|
+| `[hook] close_db` | -50 | Speech at the handset measured -50 to -35 dB (band-passed), floor about -58. The -38 default missed most speech, so the echo gate stayed shut. |
+| `[echo] coupling_db` | -30 | `s2l-levels echo-test` read -36.3 dB with the handset on the shelf; +6 dB margin for worse positions. **Re-measure in the worst positions before the show.** |
+| `[echo] speech_ref_db` | -42 | Ordinary speech on this mic, so the echo's gain is right for it. |
+| `[echo] gate_db` | -50 | Opens on speech, stays shut on the line's noise. |
+| `[echo] level_db`, `max_db` | -29, -22 | Soft: Kesh found -24 too loud once it worked. |
+| `[echo] fade_in_s` | 8 | The final rise when the light goes out. |
+| `[listener] stage_gains_db` | 0, 0, -9, -20 | 4 replies: two full, one fading, one very low, then none. |
+| `[listener] fade_from_stage` | 3 | Replies 3-4 use only soft plain "mm" takes. |
+| `[listener] stage_dwell_s`, `dwell_from_stage` | 30, 3 | From reply 3, 30 s of talk with no reply uses one up (non-stop talkers still reach the end). |
+| `[leds] stage_levels` | 1.0, 0.75, 0.45, 0.15, 0.0 | The light after replies 1-4, then off. |
+| `[mix] ambience_trim_db` | -2 | The soundscape about 20 % quieter. |
+| `[murmur] level_db`, `start_after_echo_s`, `fade_in_s` | -44, 25, 40 | Very low, and only once they have been in the echo a while. |
+| `[status] controls` | true | Test buttons on. **Set false for the show.** |
+
+Change a value on the Pi with `nano ~/speak2listen-data/config.toml` and
+`sudo systemctl restart speak2listen`, then copy the file back to `deploy/pi_config.toml`.
+
+LEDs (`s2l-leds`): 28 WS2812B-compatible LEDs, GRB, colour (255, 90, 15), brightness cap
+0.235. 5 V to pin 2 or 4, GND to pin 6, data to pin 12 (GPIO18).
+
+## 10. Test tools
+
+- **Status page test buttons** (`[status] controls = true`), at `http://<pi>:8080/`: Pick
+  up, Skip to talking, Reply now, Stage 0-4, Ending, Murmur now, Hang up. Stage, Reply and
+  Ending start a call and skip ahead if needed; Stage n means "n replies used" and sets the
+  light, echo and murmur to match. Calls started this way are logged with `via = test`.
+  The pedal still works: holding it 10 s hangs up.
+- **Laptop mode:** `python3 -m s2l --keys --config scripts/laptop.toml` in WSL uses the real
+  laptop mic and speakers (WSLg PulseAudio). Keys: u lift, t press, h pedal down, q quit, each
+  followed by Enter. `scripts/laptop.toml` holds levels for a laptop mic.
+- **`s2l-levels`** on the Pi: `test` (speech level and verdict), `close-test` (sets
+  `close_db`), `echo-test` (plays a 4 s hiss in the earpiece and reports `coupling_db`). Each
+  stops the booth service while it runs and starts it again after.
+
+## 11. Before the show, and when something is wrong
+
+**Checklist:**
+1. `s2l-levels echo-test` with the handset face-down on the shelf, at an ear, and with the
+   earpiece against the mouthpiece. Put the worst (highest) reading plus 3-6 dB in
+   `[echo] coupling_db`.
+2. Set `[status] controls = false`, restart, and copy the config back to the repo.
+3. Lift the handset and walk one real call to the end: consent after a short quiet, intro,
+   press, replies in the pauses only, the light down, the echo creeping in from reply 3,
+   then the full echo in the dark. Check the status page shows no errors in the log.
+
+**Troubleshooting:**
+
+| Symptom | Look at | Usual cause |
+|---|---|---|
+| No echo at all | `journalctl -u speak2listen` for "echo stays off" | `coupling_db` not set, or the loop gain too high. |
+| Echo very faint or choppy | `s2l-levels test`, `close_db` / `gate_db` | The mic is quieter than the gate: lower both to about 8 dB under the speech level. |
+| Echo squeals | the log for `echo_guard` | Coupling higher than measured: re-run `echo-test`, raise `coupling_db`. |
+| No murmur | the status page "Murmur pool" | Fewer than 3 sessions past the 15-minute hold-back, or calls under 8 s of speech. |
+| Call hangs up by itself | the log for `hook: hold`, `hook: hangup` | The pedal is held: a hand on it for 10 s with no speech is a hang-up. |
+| Replies sound wrong after a code change | the log for "soundscape built" | The voices rebuild at start-up; wait about 35 s after a restart. |
+| `cortext-00.local` not found | the router or a screen on the Pi | The Pi is off or off the network (mDNS). Use its IP from the router. |

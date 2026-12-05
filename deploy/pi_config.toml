@@ -1,0 +1,56 @@
+# Speak to Listen v3 - settings for this booth (Cortext-00), as running on 20261205.
+# Live copy on the Pi: ~/speak2listen-data/config.toml. Everything not set here comes from
+# the defaults in s2l/config.py (documented in config.toml). The v0.2 file is kept on the Pi
+# as config.v02-backup.toml. Why each value is what it is: docs/design.md section 9.
+#
+# Put this copy back on the Pi:
+#   scp deploy/pi_config.toml ctxt@cortext-00.local:speak2listen-data/config.toml
+#   ssh ctxt@cortext-00.local sudo systemctl restart speak2listen
+# After changing it on the Pi, copy it back here the other way and commit.
+
+[paths]
+data_dir = "~/speak2listen-data"
+
+[hook]
+gpio = 17            # paddle: physical pin 11, other leg to GND pin 9
+debounce_ms = 20
+pickup_ms = 80
+min_tap_ms = 40
+poll_ms = 5
+# reset_ms = 10000 (default): pedal down 10 s with no close speech = hang-up
+close_db = -50.0     # this mic: speech -50..-35, floor -58 (was the -38 default: missed most speech)
+
+[audio]
+capture_device = "auto"
+playback_device = "auto"
+record_rate = 48000
+store_rate = 24000
+
+[echo]
+coupling_db = -30.0   # echo-test 20261204: -36.3 dB on the shelf; +6 dB for worse positions
+level_db = -29.0      # the void echo: softer than the plain copy was (20261204)
+max_db = -22.0
+fade_in_s = 8.0
+speech_ref_db = -42.0 # this mic: ordinary speech measures -50..-35 dB (20261204 session)
+gate_db = -50.0       # opens on speech; the line's floor is about -58
+
+[listener]
+stage_gains_db = [0, 0, -9, -20]   # 4 replies: 2 full, 1 fading, 1 very low; none after
+fade_from_stage = 3                # replies 3-4: soft plain "mm" only
+stage_dwell_s = 30                 # with dwell_from_stage: 30 s of talk with no reply uses one up
+dwell_from_stage = 3
+
+[leds]
+stage_levels = [1.0, 0.75, 0.45, 0.15, 0.0]   # light after replies 1..4, then off
+
+[status]
+controls = true    # test buttons on the status page (turn off for the show)
+
+[mix]
+ambience_trim_db = -2.0   # soundscape about 20% quieter (20261204)
+
+[murmur]
+level_db = -44.0          # very low under the echo
+start_after_echo_s = 25.0 # comes in only once they have been in the echo a while
+fade_in_s = 40.0
+min_session_speech_s = 8  # short calls count too
